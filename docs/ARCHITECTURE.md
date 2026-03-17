@@ -4,19 +4,24 @@
 
 OCI Tenancy Explorer is a Streamlit application that collects OCI tenancy inventory through the OCI Python SDK, stores completed snapshots on local disk, and exposes the results through a browser UI with exports and activity inspection.
 
+Current documented application version: `0.1.1`
+
 The application supports two startup paths:
 
 - local bootstrap through `start.sh`
 - containerized startup through `Dockerfile`
+- Kubernetes deployment through `k8s/`
 
 ## Main components
 
 - `app.py`
   - Streamlit UI
   - basic sign-in gate
+  - login-page and footer version display
   - theme handling
   - row-level resource detail popup
   - clickable resource-header sorting
+  - service-limits browser and popup
   - report, activity, and per-resource exports
 - `start.sh`
   - virtualenv creation
@@ -27,13 +32,19 @@ The application supports two startup paths:
   - container build for a portable runtime
   - exposes Streamlit on port `8501`
   - persists `report-output` through a mounted volume
-  - copies an optional repo-local `.oci/` folder into `/root/.oci`
+  - copies a staged repo-local `.oci/` folder into `/root/.oci`
   - sets `OCI_CLI_CONFIG_FILE=/root/.oci/config`
+  - accepts optional app auth build args for username and password
   - sets default UI threading env vars for region and deep-service workers
+- `k8s/`
+  - Deployment, Service, PVC, and Kustomize manifests
+  - secret-based OCI config mount into `/root/.oci`
+  - secret-based app auth injection
 - `oci_tenancy_explorer/inventory.py`
   - OCI SDK integration
   - fast search collector
   - deep inventory collectors
+  - tenancy-wide limits collector
   - resource normalization
   - progress and operation log emission
 - `oci_tenancy_explorer/job_manager.py`
@@ -47,6 +58,8 @@ The application supports two startup paths:
   - basic auth bootstrap
   - generated password fallback
   - session token validation
+- `oci_tenancy_explorer/__init__.py`
+  - package-level app version export
 - `oci_tenancy_explorer/presence.py`
   - active-user tracking for the current app process
 - `generate_report.py`
@@ -56,19 +69,21 @@ The application supports two startup paths:
 
 1. The user starts the explorer with `./start.sh` or by running the Docker image.
 2. The runtime loads explorer credentials from environment variables or `report-output/auth/basic_auth.json`.
-3. After sign-in, the UI loads saved collections from `report-output/collections`.
-4. The user either opens an existing saved snapshot or starts a new background collection.
-5. `job_manager.py` launches the collection in a background thread.
-6. `inventory.py` resolves tenancy metadata, subscribed regions, and compartments.
-7. Region work is distributed according to the configured region parallelism.
-8. `search` mode uses OCI Resource Search structured queries for broad indexed coverage.
-9. `deep` mode adds service-specific SDK calls for richer detail and can run those collectors concurrently within each region.
-10. Progress events, operation logs, and partial errors are streamed back to the UI.
-11. Completed reports are saved to disk and older snapshots beyond the latest five are trimmed.
+3. The login gate shows the current app version before the user signs in.
+4. After sign-in, the UI loads saved collections from `report-output/collections`.
+5. The user either opens an existing saved snapshot or starts a new background collection.
+6. `job_manager.py` launches the collection in a background thread.
+7. `inventory.py` resolves tenancy metadata, subscribed regions, and compartments.
+8. Region work is distributed according to the configured region parallelism.
+9. `search` mode uses OCI Resource Search structured queries for broad indexed coverage.
+10. `deep` mode adds service-specific SDK calls for richer detail and can run those collectors concurrently within each region.
+11. Progress events, operation logs, and partial errors are streamed back to the UI.
+12. Completed reports are saved to disk and older snapshots beyond the latest five are trimmed.
 
 ## UI model
 
 - The hero and metrics area summarize the current tenancy view and collection status.
+- The login gate shows auth-source details and the running application version.
 - Sidebar controls manage auth state, OCI config path, profile, collection mode, and saved snapshot selection.
 - The resource browser shows a tabular row layout with:
   - row-level view action
@@ -136,12 +151,24 @@ The UI supports:
 
 - Build from the repo root with `docker build -t oci-tenancy-explorer .`
 - Mount OCI config into `/root/.oci`
-- Or include a `.oci/` folder in the build context to bake OCI config files into the image
+- Or copy your host `~/.oci` directory into the repo as `./.oci` before `docker build` so the Dockerfile can bake it into the image
 - Mount `report-output` into `/app/report-output` if snapshot persistence is required
 - Optional container env vars:
+  - `OCI_EXPLORER_USERNAME`
+  - `OCI_EXPLORER_PASSWORD`
   - `OCI_EXPLORER_REGION_PARALLELISM`
   - `OCI_EXPLORER_DEEP_SERVICE_PARALLELISM`
+- Optional build args:
+  - `OCI_EXPLORER_APP_USERNAME`
+  - `OCI_EXPLORER_APP_PASSWORD`
 - Streamlit listens on port `8501`
+
+### Kubernetes
+
+- Base manifests live under [../k8s](../k8s)
+- OCI config is mounted from a Kubernetes secret into `/root/.oci`
+- App username and password come from a Kubernetes secret
+- `report-output` is backed by a PVC
 
 ## UML
 

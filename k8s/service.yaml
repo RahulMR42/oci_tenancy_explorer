@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: oci-tenancy-explorer
+  namespace: oci-tenancy-explorer
+spec:
+  selector:
+    app: oci-tenancy-explorer
+  ports:
+    - name: http
+      port: 8501
+      targetPort: 8501
+  type: LoadBalancer

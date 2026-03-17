@@ -48,6 +48,22 @@ class ResourceRecord:
 
 
 @dataclass(frozen=True)
+class LimitRecord:
+    region: str
+    service_name: str
+    service_label: str
+    limit_name: str
+    scope_type: str
+    availability_domain: str | None
+    allotted: int | float | None
+    used: int | float | None
+    available: int | float | None
+    effective_quota_value: int | float | None
+    availability_status: str
+    details: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class OperationLogRecord:
     timestamp: str
     phase: str
@@ -192,6 +208,21 @@ def summarize_resources(resources: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def summarize_limits(limits: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate collected service limits into a compact summary structure."""
+    services = Counter(_resource_field(item, "service_label") for item in limits)
+    regions = Counter(_resource_field(item, "region") for item in limits)
+    scopes = Counter(_resource_field(item, "scope_type") for item in limits)
+    statuses = Counter(_resource_field(item, "availability_status") for item in limits)
+    return {
+        "limit_count": len(limits),
+        "services": dict(sorted(services.items())),
+        "regions": dict(sorted(regions.items())),
+        "scope_types": dict(sorted(scopes.items())),
+        "availability_statuses": dict(sorted(statuses.items())),
+    }
+
+
 def normalize_collection_mode(mode: str | None) -> str:
     """Normalize UI and CLI mode values to the supported collector modes."""
     if mode == "deep":
@@ -200,20 +231,25 @@ def normalize_collection_mode(mode: str | None) -> str:
 
 
 def _estimate_operation_total(region_count: int, compartment_count: int) -> int:
-    discovery_operations = 4
-    per_region_operations = 4 + (8 * compartment_count)
+    discovery_operations = 3
+    per_region_operations = 2 + (8 * compartment_count)
     return discovery_operations + (region_count * per_region_operations)
 
 
 def _estimate_operation_total_for_mode(region_count: int, compartment_count: int, collection_mode: str) -> int:
     if normalize_collection_mode(collection_mode) == "search":
-        return 4 + (3 * region_count)
+        return 3 + region_count
     return _estimate_operation_total(region_count, compartment_count)
 
 
 def _coerce_deep_service_parallelism(value: int | None) -> int:
     """Clamp deep-service worker counts to a safe positive integer."""
     return max(1, int(value or 1))
+
+
+def _coerce_limits_parallelism(value: int | None) -> int:
+    """Clamp limits collection workers to a safe positive integer."""
+    return max(1, min(int(value or 1), 16))
 
 
 def _append_operation_log(
@@ -308,6 +344,7 @@ def _sdk_call(
     call: Any,
     paginate: bool,
     write_lock: Lock | None,
+    emit_activity: bool = True,
     **request: Any,
 ) -> Any:
     """Wrap an OCI SDK call with timing, request sizing, and operation logging."""
@@ -319,7 +356,31 @@ def _sdk_call(
         response = list_call_get_all_results(call, **request) if paginate else call(**request)
     except Exception as error:  # noqa: BLE001
         duration_ms = int((datetime.now(timezone.utc) - started_at).total_seconds() * 1000)
-        headers = _extract_headers(error)
+        if emit_activity:
+            headers = _extract_headers(error)
+            record = _append_operation_log(
+                logs,
+                phase=phase,
+                service=service,
+                operation=operation,
+                region=region,
+                compartment=compartment,
+                status="error",
+                duration_ms=duration_ms,
+                request=clean_request,
+                request_size_bytes=request_size_bytes,
+                response_size_hint_bytes=_response_size_hint(headers),
+                response_headers=headers,
+                message=getattr(error, "message", None) or str(error),
+                error_type=type(error).__name__,
+                write_lock=write_lock,
+            )
+            _emit(callback, {"type": "operation", "record": record})
+        raise
+
+    duration_ms = int((datetime.now(timezone.utc) - started_at).total_seconds() * 1000)
+    if emit_activity:
+        headers = _extract_headers(response)
         record = _append_operation_log(
             logs,
             phase=phase,
@@ -327,39 +388,17 @@ def _sdk_call(
             operation=operation,
             region=region,
             compartment=compartment,
-            status="error",
+            status="success",
             duration_ms=duration_ms,
             request=clean_request,
             request_size_bytes=request_size_bytes,
+            response_item_count=_item_count(getattr(response, "data", None)),
             response_size_hint_bytes=_response_size_hint(headers),
             response_headers=headers,
-            message=getattr(error, "message", None) or str(error),
-            error_type=type(error).__name__,
+            message="Completed",
             write_lock=write_lock,
         )
         _emit(callback, {"type": "operation", "record": record})
-        raise
-
-    duration_ms = int((datetime.now(timezone.utc) - started_at).total_seconds() * 1000)
-    headers = _extract_headers(response)
-    record = _append_operation_log(
-        logs,
-        phase=phase,
-        service=service,
-        operation=operation,
-        region=region,
-        compartment=compartment,
-        status="success",
-        duration_ms=duration_ms,
-        request=clean_request,
-        request_size_bytes=request_size_bytes,
-        response_item_count=_item_count(getattr(response, "data", None)),
-        response_size_hint_bytes=_response_size_hint(headers),
-        response_headers=headers,
-        message="Completed",
-        write_lock=write_lock,
-    )
-    _emit(callback, {"type": "operation", "record": record})
     return response
 
 
@@ -1053,6 +1092,208 @@ def _collect_load_balancers(
     return records
 
 
+def _limit_details_payload(limit_value: Any, availability: Any | None, availability_status: str) -> dict[str, Any]:
+    """Build a detail payload for a limit row."""
+    details = {
+        "limit_value": _clean_value(limit_value),
+        "availability": _clean_value(availability) if availability is not None else None,
+        "availability_status": availability_status,
+    }
+    return {key: value for key, value in details.items() if value not in (None, {}, [])}
+
+
+def _build_limit_record(
+    *,
+    region_name: str,
+    service_name: str,
+    service_label: str,
+    limit_value: Any,
+    availability: Any | None,
+    availability_status: str,
+) -> LimitRecord:
+    """Normalize one OCI service limit row for the report."""
+    return LimitRecord(
+        region=region_name,
+        service_name=service_name,
+        service_label=service_label,
+        limit_name=_stringify(getattr(limit_value, "name", None)),
+        scope_type=_stringify(getattr(limit_value, "scope_type", None)),
+        availability_domain=getattr(limit_value, "availability_domain", None),
+        allotted=getattr(limit_value, "value", None),
+        used=getattr(availability, "used", None) if availability is not None else None,
+        available=getattr(availability, "available", None) if availability is not None else None,
+        effective_quota_value=getattr(availability, "effective_quota_value", None) if availability is not None else None,
+        availability_status=availability_status,
+        details=_limit_details_payload(limit_value, availability, availability_status),
+    )
+
+
+def _get_limit_availability(
+    *,
+    client: oci.limits.LimitsClient,
+    service_name: str,
+    service_label: str,
+    limit_value: Any,
+    tenancy_id: str,
+    errors: list[dict[str, Any]],
+    write_lock: Lock | None,
+) -> tuple[Any | None, str]:
+    """Fetch usage and available values for a limit when the API supports it."""
+    request = {
+        "service_name": service_name,
+        "limit_name": getattr(limit_value, "name", None),
+        "compartment_id": tenancy_id,
+    }
+    availability_domain = getattr(limit_value, "availability_domain", None)
+    if availability_domain:
+        request["availability_domain"] = availability_domain
+
+    started_at = datetime.now(timezone.utc)
+    try:
+        response = client.get_resource_availability(**request)
+    except Exception as error:  # noqa: BLE001
+        status = getattr(error, "status", None)
+        if status in {400, 404}:
+            return None, "Availability unsupported"
+
+        _record_error(
+            errors,
+            service=f"Limits:{service_label}",
+            region="home-region",
+            compartment=None,
+            error=error,
+            write_lock=write_lock,
+        )
+        return None, "Error"
+    return response.data, "Available"
+
+
+def _collect_service_limits(
+    config: dict[str, Any],
+    region_name: str,
+    tenancy_id: str,
+    errors: list[dict[str, Any]],
+    logs: list[dict[str, Any]],
+    callback: ProgressCallback | None,
+    write_lock: Lock | None,
+    parallelism: int,
+) -> list[dict[str, Any]]:
+    """Collect tenancy-wide service limits, usage, and availability."""
+    client = oci.limits.LimitsClient(_build_region_config(config, region_name))
+    try:
+        service_response = _sdk_call(
+            phase="limits",
+            service="Limits",
+            operation="list_services",
+            region=region_name,
+            compartment="Tenancy",
+            logs=logs,
+            callback=callback,
+            call=client.list_services,
+            paginate=True,
+            write_lock=write_lock,
+            emit_activity=False,
+            compartment_id=tenancy_id,
+        )
+    except Exception as error:  # noqa: BLE001
+        _record_error(
+            errors,
+            service="Limits",
+            region=region_name,
+            compartment=None,
+            error=error,
+            write_lock=write_lock,
+        )
+        return []
+
+    service_items = list(service_response.data or [])
+    worker_count = min(_coerce_limits_parallelism(parallelism), len(service_items) or 1)
+
+    def _collect_for_service(service_item: Any) -> list[dict[str, Any]]:
+        local_client = oci.limits.LimitsClient(_build_region_config(config, region_name))
+        service_name = _stringify(getattr(service_item, "name", None))
+        service_label = _stringify(getattr(service_item, "description", None), service_name)
+        try:
+            limit_response = _sdk_call(
+                phase="limits",
+                service=f"Limits:{service_label}",
+                operation="list_limit_values",
+                region=region_name,
+                compartment="Tenancy",
+                logs=logs,
+                callback=callback,
+                call=local_client.list_limit_values,
+                paginate=True,
+                write_lock=write_lock,
+                emit_activity=False,
+                compartment_id=tenancy_id,
+                service_name=service_name,
+            )
+        except Exception as error:  # noqa: BLE001
+            _record_error(
+                errors,
+                service=f"Limits:{service_label}",
+                region=region_name,
+                compartment=None,
+                error=error,
+                write_lock=write_lock,
+            )
+            return []
+
+        service_rows: list[dict[str, Any]] = []
+        for limit_value in limit_response.data or []:
+            availability = None
+            availability_status = "Availability unsupported"
+            try:
+                availability, availability_status = _get_limit_availability(
+                    client=local_client,
+                    service_name=service_name,
+                    service_label=service_label,
+                    limit_value=limit_value,
+                    tenancy_id=tenancy_id,
+                    errors=errors,
+                    write_lock=write_lock,
+                )
+            except Exception:
+                availability = None
+                availability_status = "Error"
+
+            service_rows.append(
+                asdict(
+                    _build_limit_record(
+                        region_name=region_name,
+                        service_name=service_name,
+                        service_label=service_label,
+                        limit_value=limit_value,
+                        availability=availability,
+                        availability_status=availability_status,
+                    )
+                )
+            )
+        return service_rows
+
+    records: list[dict[str, Any]] = []
+    if worker_count == 1:
+        for service_item in service_items:
+            records.extend(_collect_for_service(service_item))
+    else:
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="oci-limits") as executor:
+            futures = [executor.submit(_collect_for_service, service_item) for service_item in service_items]
+            for future in as_completed(futures):
+                records.extend(future.result())
+
+    records.sort(
+        key=lambda item: (
+            _resource_field(item, "region").lower(),
+            _resource_field(item, "service_label").lower(),
+            _resource_field(item, "limit_name").lower(),
+            _resource_field(item, "scope_type"),
+            _resource_field(item, "availability_domain", "").lower(),
+        )
+    )
+    return records
+
+
 def _collect_region(
     *,
     base_config: dict[str, Any],
@@ -1292,6 +1533,40 @@ def collect_tenancy_report(
         )
     )
     resources = [item for item in resources if not _is_excluded_resource_state(item.get("state"))]
+    limits: list[dict[str, Any]] = []
+    if parallelism == 1 or len(ready_regions) <= 1:
+        for region_name in ready_regions:
+            limits.extend(
+                _collect_service_limits(
+                    config=config,
+                    region_name=region_name,
+                    tenancy_id=tenancy_id,
+                    errors=errors,
+                    logs=operation_logs,
+                    callback=progress_callback,
+                    write_lock=write_lock,
+                    parallelism=parallelism,
+                )
+            )
+    else:
+        worker_count = min(parallelism, len(ready_regions))
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="oci-limits-region") as executor:
+            futures = [
+                executor.submit(
+                    _collect_service_limits,
+                    config,
+                    region_name,
+                    tenancy_id,
+                    errors,
+                    operation_logs,
+                    progress_callback,
+                    write_lock,
+                    parallelism,
+                )
+                for region_name in ready_regions
+            ]
+            for future in as_completed(futures):
+                limits.extend(future.result())
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1301,6 +1576,8 @@ def collect_tenancy_report(
         "regions": ready_regions,
         "summary": summarize_resources(resources),
         "resources": resources,
+        "limits": limits,
+        "limits_summary": summarize_limits(limits),
         "errors": _snapshot_errors(errors, write_lock),
         "operation_logs": operation_logs,
         "collection_options": {

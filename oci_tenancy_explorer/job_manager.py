@@ -42,6 +42,15 @@ def _empty_summary() -> dict[str, Any]:
     }
 
 
+def _sdk_operation_count(logs: list[dict[str, Any]]) -> int:
+    """Count only real SDK calls, excluding local markers and limits-side noise."""
+    return sum(
+        1
+        for record in logs
+        if record.get("duration_ms") is not None and record.get("phase") not in {"limits", "local"}
+    )
+
+
 def _empty_report(
     config_path: str,
     profile_name: str,
@@ -60,6 +69,14 @@ def _empty_report(
         "regions": [],
         "summary": _empty_summary(),
         "resources": [],
+        "limits": [],
+        "limits_summary": {
+            "limit_count": 0,
+            "services": {},
+            "regions": {},
+            "scope_types": {},
+            "availability_statuses": {},
+        },
         "errors": [],
         "operation_logs": [],
         "collection_options": {
@@ -109,7 +126,7 @@ def _update_event(job_id: str, event: dict[str, Any]) -> None:
             record = event["record"]
             job["operation_logs"].append(record)
             partial_report["operation_logs"] = list(job["operation_logs"])
-            job["operation_count"] = len(job["operation_logs"])
+            job["operation_count"] = _sdk_operation_count(job["operation_logs"])
             job["current_phase"] = record["phase"]
             job["current_region"] = record["region"]
             job["current_compartment"] = record["compartment"]
@@ -183,7 +200,7 @@ def _run_job(job_id: str) -> None:
         job["report"] = report
         job["partial_report"] = report
         job["operation_logs"] = list(report.get("operation_logs", []))
-        job["operation_count"] = len(job["operation_logs"])
+        job["operation_count"] = _sdk_operation_count(job["operation_logs"])
         job["resource_count"] = report["summary"]["resource_count"]
         job["regions_completed"] = len(report["regions"])
         job["regions_total"] = len(report["regions"])

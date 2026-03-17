@@ -11,6 +11,7 @@ from typing import Any
 
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from streamlit.runtime.scriptrunner_utils.script_run_context import get_script_run_ctx
 
 from oci_tenancy_explorer import (
@@ -19,6 +20,7 @@ from oci_tenancy_explorer import (
     DEFAULT_OCI_CONFIG_PATH,
     DEFAULT_OCI_PROFILE,
     DEFAULT_PARALLELISM,
+    __version__,
 )
 from oci_tenancy_explorer.auth import (
     AUTH_FILE,
@@ -48,6 +50,21 @@ RESOURCE_COLUMNS = [
     "details",
 ]
 
+LIMIT_COLUMNS = [
+    "region",
+    "service_name",
+    "service_label",
+    "limit_name",
+    "scope_type",
+    "availability_domain",
+    "allotted",
+    "used",
+    "available",
+    "effective_quota_value",
+    "availability_status",
+    "details",
+]
+
 OPERATION_COLUMNS = [
     "timestamp",
     "phase",
@@ -63,6 +80,25 @@ OPERATION_COLUMNS = [
     "message",
     "error_type",
 ]
+
+SYSTEM_DARK_THEME = {
+    "paper": "#0b1220",
+    "card": "rgba(15, 23, 42, 0.94)",
+    "ink": "#e5eef7",
+    "muted": "#9fb0c4",
+    "line": "rgba(226, 232, 240, 0.12)",
+    "sidebar": "rgba(10, 18, 32, 0.95)",
+    "tab": "rgba(18, 29, 51, 0.92)",
+    "hero_start": "rgba(15, 23, 42, 0.98)",
+    "hero_end": "rgba(3, 105, 161, 0.92)",
+    "hero_text": "#f8fbff",
+    "hero_muted": "rgba(226, 238, 247, 0.86)",
+    "background": """
+        radial-gradient(circle at top right, rgba(56, 189, 248, 0.18), transparent 30%),
+        radial-gradient(circle at left 18%, rgba(16, 185, 129, 0.12), transparent 25%),
+        linear-gradient(180deg, #08111f 0%, #101a2f 100%)
+    """,
+}
 
 THEMES: dict[str, dict[str, str]] = {
     "dune-light": {
@@ -122,25 +158,6 @@ THEMES: dict[str, dict[str, str]] = {
             linear-gradient(180deg, #fff8f3 0%, #f6e7dc 100%)
         """,
     },
-    "midnight-dark": {
-        "label": "Midnight Dark",
-        "paper": "#0b1220",
-        "card": "rgba(15, 23, 42, 0.94)",
-        "ink": "#e5eef7",
-        "muted": "#9fb0c4",
-        "line": "rgba(226, 232, 240, 0.12)",
-        "sidebar": "rgba(10, 18, 32, 0.95)",
-        "tab": "rgba(18, 29, 51, 0.92)",
-        "hero_start": "rgba(15, 23, 42, 0.98)",
-        "hero_end": "rgba(3, 105, 161, 0.92)",
-        "hero_text": "#f8fbff",
-        "hero_muted": "rgba(226, 238, 247, 0.86)",
-        "background": """
-            radial-gradient(circle at top right, rgba(56, 189, 248, 0.18), transparent 30%),
-            radial-gradient(circle at left 18%, rgba(16, 185, 129, 0.12), transparent 25%),
-            linear-gradient(180deg, #08111f 0%, #101a2f 100%)
-        """,
-    },
     "system-auto": {
         "label": "System",
         "paper": "#f7f4ed",
@@ -174,8 +191,6 @@ ACTIVE_RESOURCE_STATES = {
     "RUNNING",
     "UP",
 }
-HIDDEN_RESOURCE_STATES = {"DELETED"}
-
 st.set_page_config(page_title="OCI Tenancy Explorer", layout="wide")
 
 
@@ -184,7 +199,7 @@ def _inject_styles(theme_name: str) -> None:
     theme = THEMES.get(theme_name, THEMES["dune-light"])
     system_theme_block = ""
     if theme_name == "system-auto":
-        dark = THEMES["midnight-dark"]
+        dark = SYSTEM_DARK_THEME
         system_theme_block = """
         @media (prefers-color-scheme: dark) {
             :root {
@@ -566,6 +581,103 @@ def _resource_cell_markup(value: Any, *, limit: int = 64, muted: bool = False) -
     return f"<div class='{classes}'>{html.escape(_truncate_text(value, limit))}</div>"
 
 
+def _copyable_text_widget(
+    value: Any,
+    *,
+    key: str,
+    limit: int = 64,
+    show_full_text: bool = False,
+    button_only: bool = False,
+    height: int = 34,
+) -> None:
+    """Render a compact clipboard button with optional inline text."""
+    text = str(value or "").strip()
+    if not text:
+        st.caption("-")
+        return
+
+    display_text = text if show_full_text else _truncate_text(text, limit)
+    text_markup = ""
+    if not button_only:
+        text_markup = f"<span class='copy-text' title='{html.escape(text)}'>{html.escape(display_text)}</span>"
+
+    payload = json.dumps(text)
+    element_id = f"copy-{key}"
+    component_html = f"""
+    <div class="copy-wrap {'button-only' if button_only else ''}">
+        {text_markup}
+        <button id="{element_id}" class="copy-btn" title="Copy" aria-label="Copy" onclick='copyValue()'>⧉</button>
+    </div>
+    <script>
+    async function copyValue() {{
+        const value = {payload};
+        const button = document.getElementById("{element_id}");
+        try {{
+            await navigator.clipboard.writeText(value);
+        }} catch (error) {{
+            const area = document.createElement("textarea");
+            area.value = value;
+            document.body.appendChild(area);
+            area.select();
+            document.execCommand("copy");
+            document.body.removeChild(area);
+        }}
+        const original = button.textContent;
+        button.textContent = "✓";
+        button.classList.add("copied");
+        setTimeout(() => {{
+            button.textContent = original;
+            button.classList.remove("copied");
+        }}, 1200);
+    }}
+    </script>
+    <style>
+    body {{
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: transparent;
+    }}
+    .copy-wrap {{
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+        min-height: 2rem;
+    }}
+    .copy-wrap.button-only {{
+        justify-content: flex-start;
+    }}
+    .copy-text {{
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: {"normal" if show_full_text else "nowrap"};
+        word-break: break-all;
+        color: #14213d;
+        font-size: 0.84rem;
+        line-height: 1.25;
+    }}
+    .copy-btn {{
+        flex: 0 0 auto;
+        border: 1px solid rgba(20, 33, 61, 0.14);
+        background: rgba(255, 255, 255, 0.92);
+        color: #14213d;
+        border-radius: 0.55rem;
+        cursor: pointer;
+        width: 1.85rem;
+        height: 1.85rem;
+        font-size: 0.95rem;
+        line-height: 1;
+    }}
+    .copy-btn.copied {{
+        color: #0f766e;
+        border-color: rgba(15, 118, 110, 0.35);
+    }}
+    </style>
+    """
+    components.html(component_html, height=height, scrolling=False)
+
+
 def _show_login(credentials: dict[str, Any]) -> None:
     """Render the login gate shown before the main explorer becomes available."""
     st.markdown(
@@ -592,6 +704,7 @@ def _show_login(credentials: dict[str, Any]) -> None:
             )
         else:
             st.caption(f"Generated credentials are stored in `{AUTH_FILE}`.")
+        st.caption(f"Version {__version__}")
 
         with st.form("login_form", clear_on_submit=False):
             username = st.text_input(
@@ -675,6 +788,56 @@ def _resource_sort_label(label: str, column_name: str) -> str:
     return f"{label} {'↑' if current_ascending else '↓'}"
 
 
+def _toggle_limit_sort(column_name: str) -> None:
+    """Toggle the active service-limits sort column and direction."""
+    current_column = st.session_state.get("limit_sort_column", "service_label")
+    current_ascending = bool(st.session_state.get("limit_sort_ascending", True))
+    if current_column == column_name:
+        st.session_state["limit_sort_ascending"] = not current_ascending
+    else:
+        st.session_state["limit_sort_column"] = column_name
+        st.session_state["limit_sort_ascending"] = column_name not in {
+            "allotted",
+            "used",
+            "available",
+            "effective_quota_value",
+        }
+    st.session_state["limit_page"] = 1
+
+
+def _sort_limit_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """Sort the service-limits browser using the current header-selected column."""
+    if frame.empty:
+        return frame
+
+    sort_column = st.session_state.get("limit_sort_column", "service_label")
+    ascending = bool(st.session_state.get("limit_sort_ascending", True))
+    if sort_column not in frame.columns:
+        sort_column = "service_label"
+
+    sortable = frame.copy()
+    if sort_column in {"allotted", "used", "available", "effective_quota_value"}:
+        sortable["_sort_key"] = pd.to_numeric(sortable[sort_column], errors="coerce")
+    else:
+        sortable["_sort_key"] = sortable[sort_column].astype(str).str.lower()
+
+    sortable = sortable.sort_values(
+        by=["_sort_key", "region", "service_label", "limit_name", "scope_type", "availability_domain"],
+        ascending=[ascending, True, True, True, True, True],
+        na_position="last",
+    )
+    return sortable.drop(columns=["_sort_key"]).reset_index(drop=True)
+
+
+def _limit_sort_label(label: str, column_name: str) -> str:
+    """Return a service-limits header label with a visual sort direction indicator."""
+    current_column = st.session_state.get("limit_sort_column", "service_label")
+    current_ascending = bool(st.session_state.get("limit_sort_ascending", True))
+    if current_column != column_name:
+        return label
+    return f"{label} {'↑' if current_ascending else '↓'}"
+
+
 def _queue_resource_dialog(resource_payload: dict[str, Any], *, size: str | None = None) -> None:
     """Queue a resource detail dialog to open on the current or next rerun."""
     st.session_state["resource_dialog_payload"] = _json_ready(resource_payload)
@@ -706,8 +869,49 @@ def _show_queued_resource_dialog() -> None:
     _show_resource_dialog(payload)
 
 
+def _queue_limit_dialog(limit_payload: dict[str, Any], *, size: str | None = None) -> None:
+    """Queue a service-limit detail dialog to open on the current or next rerun."""
+    st.session_state["limit_dialog_payload"] = _json_ready(limit_payload)
+    st.session_state["limit_dialog_open"] = True
+    if size:
+        st.session_state["limit_dialog_size"] = size
+
+
+def _clear_limit_dialog() -> None:
+    """Close the queued service-limit dialog and clear the selected payload."""
+    st.session_state.pop("limit_dialog_payload", None)
+    st.session_state["limit_dialog_open"] = False
+    st.session_state["limit_dialog_size"] = "expanded"
+
+
+def _show_queued_limit_dialog() -> None:
+    """Open the queued service-limit dialog if one was requested during this run."""
+    if not st.session_state.get("limit_dialog_open"):
+        return
+
+    payload = st.session_state.get("limit_dialog_payload")
+    st.session_state["limit_dialog_open"] = False
+    if not payload:
+        return
+
+    if st.session_state.get("limit_dialog_size", "expanded") == "expanded":
+        _show_limit_dialog_expanded(payload)
+        return
+    _show_limit_dialog(payload)
+
+
 def _resource_export_frame(frame: pd.DataFrame) -> pd.DataFrame:
     """Prepare a resource dataframe for file exports."""
+    export_frame = frame.copy()
+    if "_search_blob" in export_frame.columns:
+        export_frame = export_frame.drop(columns="_search_blob")
+    if "details" in export_frame.columns:
+        export_frame["details"] = export_frame["details"].apply(lambda value: _json_text(value) if value else "")
+    return export_frame
+
+
+def _limits_export_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """Prepare a limits dataframe for file exports."""
     export_frame = frame.copy()
     if "_search_blob" in export_frame.columns:
         export_frame = export_frame.drop(columns="_search_blob")
@@ -728,7 +932,11 @@ def _build_excel_bytes(frame: pd.DataFrame, sheet_name: str) -> tuple[bytes | No
     except ImportError:
         return None, "Install `openpyxl` to enable Excel export."
 
-    export_frame = _resource_export_frame(frame)
+    export_frame = frame.copy()
+    if "_search_blob" in export_frame.columns:
+        export_frame = export_frame.drop(columns="_search_blob")
+    if "details" in export_frame.columns:
+        export_frame["details"] = export_frame["details"].apply(lambda value: _json_text(value) if value else "")
     buffer = BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
         export_frame.to_excel(writer, index=False, sheet_name=_excel_sheet_name(sheet_name))
@@ -755,6 +963,7 @@ def _build_report_excel_bytes(report: dict[str, Any]) -> tuple[bytes | None, str
         return None, "Install `openpyxl` to enable Excel export."
 
     resource_frame = _resource_export_frame(_resource_frame(report))
+    limits_frame = _limits_export_frame(_limit_frame(report))
     operation_frame = _operation_export_frame(_operation_frame(report.get("operation_logs", [])))
     compartments_frame = pd.DataFrame(_json_ready(report.get("compartments", [])))
     regions_frame = pd.DataFrame(_json_ready(report.get("regions", [])))
@@ -770,6 +979,8 @@ def _build_report_excel_bytes(report: dict[str, Any]) -> tuple[bytes | None, str
         {"field": "compartment_count", "value": len(report.get("compartments", []))},
         {"field": "error_count", "value": len(report.get("errors", []))},
         {"field": "operation_log_count", "value": len(report.get("operation_logs", []))},
+        {"field": "limit_count", "value": (report.get("limits_summary") or {}).get("limit_count", 0)},
+        {"field": "limit_region_count", "value": len((report.get("limits_summary") or {}).get("regions", {}))},
         {"field": "collection_mode", "value": (report.get("collection_options") or {}).get("collection_mode")},
         {"field": "parallelism", "value": (report.get("collection_options") or {}).get("parallelism")},
         {
@@ -782,6 +993,7 @@ def _build_report_excel_bytes(report: dict[str, Any]) -> tuple[bytes | None, str
     workbook_sheets = [
         ("Summary", summary_frame),
         ("Resources", resource_frame),
+        ("Limits", limits_frame),
         ("Compartments", compartments_frame),
         ("Regions", regions_frame),
         ("Errors", errors_frame),
@@ -892,6 +1104,96 @@ def _build_resource_detail_pdf_bytes(resource: dict[str, Any], title: str) -> tu
     return buffer.getvalue(), None
 
 
+def _build_limits_pdf_bytes(report: dict[str, Any], frame: pd.DataFrame, title: str) -> tuple[bytes | None, str | None]:
+    """Build a compact PDF summary for displayed service limits."""
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import letter
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    except ImportError:
+        return None, "Install `reportlab` to enable PDF export."
+
+    export_frame = _limits_export_frame(frame)
+    buffer = BytesIO()
+    document = SimpleDocTemplate(buffer, pagesize=letter, leftMargin=32, rightMargin=32, topMargin=32, bottomMargin=32)
+    styles = getSampleStyleSheet()
+    elements: list[Any] = []
+
+    elements.append(Paragraph(title, styles["Title"]))
+    elements.append(Spacer(1, 12))
+    elements.append(Paragraph(f"Generated: {report.get('generated_at') or 'In progress'}", styles["Normal"]))
+    elements.append(
+        Paragraph(f"Limits in export: {len(export_frame.index)}", styles["Normal"])
+    )
+    elements.append(Spacer(1, 12))
+
+    preview_columns = ["region", "service_label", "limit_name", "scope_type", "allotted", "used", "available"]
+    available_columns = [column for column in preview_columns if column in export_frame.columns]
+    preview = export_frame[available_columns].head(40)
+    table_rows = [available_columns] + preview.astype(str).values.tolist() if available_columns else [["No limit rows available"]]
+    table = Table(table_rows, repeatRows=1)
+    table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1f2937")),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
+                ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#d1d5db")),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ]
+        )
+    )
+    elements.append(Paragraph("Service limits preview", styles["Heading2"]))
+    elements.append(table)
+
+    document.build(elements)
+    return buffer.getvalue(), None
+
+
+def _build_limit_detail_pdf_bytes(limit_row: dict[str, Any], title: str) -> tuple[bytes | None, str | None]:
+    """Build a PDF document for a single service-limit detail view."""
+    try:
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+    except ImportError:
+        return None, "Install `reportlab` to enable PDF export."
+
+    buffer = BytesIO()
+    document = SimpleDocTemplate(buffer, leftMargin=32, rightMargin=32, topMargin=32, bottomMargin=32)
+    styles = getSampleStyleSheet()
+    elements: list[Any] = [Paragraph(title, styles["Title"]), Spacer(1, 12)]
+
+    normalized = _json_ready(limit_row)
+    for key in (
+        "region",
+        "service_label",
+        "service_name",
+        "limit_name",
+        "scope_type",
+        "availability_domain",
+        "allotted",
+        "used",
+        "available",
+        "effective_quota_value",
+        "availability_status",
+    ):
+        value = normalized.get(key)
+        if value not in (None, "", {}):
+            elements.append(Paragraph(f"<b>{key}</b>: {value}", styles["Normal"]))
+
+    details = normalized.get("details") or {}
+    if details:
+        elements.append(Spacer(1, 10))
+        elements.append(Paragraph("Details", styles["Heading2"]))
+        for key, value in details.items():
+            elements.append(Paragraph(f"<b>{key}</b>: {value}", styles["Normal"]))
+
+    document.build(elements)
+    return buffer.getvalue(), None
+
+
 def _resource_frame(report: dict[str, Any]) -> pd.DataFrame:
     """Normalize report resources into a searchable dataframe."""
     resources = report.get("resources", [])
@@ -901,11 +1203,45 @@ def _resource_frame(report: dict[str, Any]) -> pd.DataFrame:
         return frame
 
     frame["state"] = frame["state"].fillna("Unknown")
-    frame = frame[~frame["state"].astype(str).str.strip().str.upper().isin(HIDDEN_RESOURCE_STATES)].reset_index(drop=True)
     frame["time_created"] = frame["time_created"].fillna("")
     frame["age"] = frame.apply(lambda row: _resource_age_label(row.get("state"), row.get("time_created")), axis=1)
     frame["_search_blob"] = (
         frame[["service", "resource_type", "region", "compartment_name", "name", "ocid", "state", "age"]]
+        .astype(str)
+        .agg(" ".join, axis=1)
+        .str.lower()
+    )
+    return frame
+
+
+def _limit_frame(report: dict[str, Any]) -> pd.DataFrame:
+    """Normalize service limits into a searchable dataframe."""
+    limits = report.get("limits", [])
+    frame = pd.DataFrame(limits, columns=LIMIT_COLUMNS)
+    if frame.empty:
+        frame["_search_blob"] = pd.Series(dtype="string")
+        return frame
+
+    for column in ("service_name", "service_label", "limit_name", "scope_type", "availability_domain", "availability_status"):
+        frame[column] = frame[column].fillna("")
+    frame["region"] = frame["region"].fillna("")
+    for column in ("allotted", "used", "available", "effective_quota_value"):
+        frame[column] = frame[column].fillna("")
+    frame["_search_blob"] = (
+        frame[
+            [
+                "region",
+                "service_name",
+                "service_label",
+                "limit_name",
+                "scope_type",
+                "availability_domain",
+                "availability_status",
+                "allotted",
+                "used",
+                "available",
+            ]
+        ]
         .astype(str)
         .agg(" ".join, axis=1)
         .str.lower()
@@ -1078,7 +1414,7 @@ def _show_run_status(job: dict[str, Any] | None, report_mode: str, report: dict[
     metrics[2].metric("Deep workers", str(job.get("deep_service_parallelism", 1)))
     metrics[3].metric("Mode", str(job.get("collection_mode", "search")))
     metrics[4].metric(
-        "SDK operations",
+        "SDK calls",
         f"{completed:,}",
         delta=(f"of {estimated_total:,}" if estimated_total else None),
     )
@@ -1087,7 +1423,7 @@ def _show_run_status(job: dict[str, Any] | None, report_mode: str, report: dict[
     metrics[7].metric("Live errors", f"{len(job.get('live_errors', [])):,}")
 
     if estimated_total:
-        st.progress(progress, text=f"Estimated operation progress: {completed}/{estimated_total}")
+        st.progress(progress, text=f"Estimated SDK call progress: {completed}/{estimated_total}")
     elif job["status"] in {"queued", "running"}:
         st.info("Discovery is still estimating the full sweep size.")
 
@@ -1143,7 +1479,7 @@ def _show_overview(report: dict[str, Any], filtered: pd.DataFrame, all_resources
     else:
         st.info("No service data is available in this report.")
 
-def _show_resources(filtered: pd.DataFrame, all_resources: pd.DataFrame) -> None:
+def _show_resources(filtered: pd.DataFrame, all_resources: pd.DataFrame, report: dict[str, Any]) -> None:
     """Render the resource browser with exports, active aging, and modal detail views."""
     if filtered.empty:
         st.info("No resources found for the current search and filters.")
@@ -1174,11 +1510,11 @@ def _show_resources(filtered: pd.DataFrame, all_resources: pd.DataFrame) -> None
             st.caption(filtered_excel_error)
     with toolbar[2]:
         pdf_report = {
-            "tenancy": {"name": "Filtered export"},
-            "generated_at": datetime.now(timezone.utc).isoformat(),
-            "config": {"profile_name": "Filtered view"},
-            "summary": {"resource_count": len(filtered.index)},
-            "collection_options": {},
+            "tenancy": {"name": (report.get("tenancy") or {}).get("name", "Filtered export")},
+            "generated_at": report.get("generated_at"),
+            "config": report.get("config") or {"profile_name": "Filtered view"},
+            "summary": report.get("summary") or {"resource_count": len(all_resources.index)},
+            "collection_options": report.get("collection_options") or {},
         }
         filtered_pdf_bytes, filtered_pdf_error = _build_report_pdf_bytes(pdf_report, filtered, "OCI Filtered Resource Export")
         if filtered_pdf_bytes is not None:
@@ -1282,10 +1618,171 @@ def _show_resources(filtered: pd.DataFrame, all_resources: pd.DataFrame) -> None
                 unsafe_allow_html=True,
             )
             row_cols[8].markdown(_resource_cell_markup(resource_payload.get("time_created"), limit=19), unsafe_allow_html=True)
-            row_cols[9].markdown(_resource_cell_markup(resource_payload.get("ocid"), limit=40), unsafe_allow_html=True)
+            with row_cols[9]:
+                _copyable_text_widget(
+                    resource_payload.get("ocid"),
+                    key=f"resource-ocid-{current_page}-{page_size}-{row_index}",
+                    limit=40,
+                )
             st.markdown("<div class='resource-table-divider'></div>", unsafe_allow_html=True)
 
     _show_queued_resource_dialog()
+
+
+def _show_limits(report: dict[str, Any], limits_frame: pd.DataFrame) -> None:
+    """Render the service-limits browser with search, sorting, exports, and popup details."""
+    if limits_frame.empty:
+        st.info("No OCI service limits were collected for this report.")
+        return
+
+    search_cols = st.columns(2)
+    service_search = search_cols[0].text_input(
+        "Search service",
+        placeholder="Compute, Networking, Database",
+        key="limits_service_search_text",
+    )
+    limit_search = search_cols[1].text_input(
+        "Search limit name",
+        placeholder="vm-standard, public-ips, load-balancers",
+        key="limits_limit_search_text",
+    )
+    browser_frame = limits_frame
+    if service_search:
+        browser_frame = browser_frame[
+            _contains_filter(browser_frame["service_label"], service_search)
+            | _contains_filter(browser_frame["service_name"], service_search)
+        ]
+    if limit_search:
+        browser_frame = browser_frame[
+            _contains_filter(browser_frame["limit_name"], limit_search)
+        ]
+    browser_frame = _sort_limit_frame(browser_frame)
+    if browser_frame.empty:
+        st.info("No service limits match the current service or limit search.")
+        return
+
+    toolbar = st.columns([1.4, 1, 1, 1])
+    toolbar[0].caption(f"Showing {len(browser_frame.index):,} limits from {len(limits_frame.index):,} collected rows.")
+    with toolbar[1]:
+        filtered_excel_bytes, filtered_excel_error = _build_excel_bytes(browser_frame, "Filtered Limits")
+        if filtered_excel_bytes is not None:
+            st.download_button(
+                "Download filtered Excel",
+                data=filtered_excel_bytes,
+                file_name="oci-tenancy-filtered-limits.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                width="stretch",
+                key="limits_filtered_excel",
+            )
+        else:
+            st.caption(filtered_excel_error)
+    with toolbar[2]:
+        filtered_pdf_bytes, filtered_pdf_error = _build_limits_pdf_bytes(report, browser_frame, "OCI Filtered Limits Export")
+        if filtered_pdf_bytes is not None:
+            st.download_button(
+                "Download filtered PDF",
+                data=filtered_pdf_bytes,
+                file_name="oci-tenancy-filtered-limits.pdf",
+                mime="application/pdf",
+                width="stretch",
+                key="limits_filtered_pdf",
+            )
+        else:
+            st.caption(filtered_pdf_error)
+    with toolbar[3]:
+        all_excel_bytes, all_excel_error = _build_excel_bytes(limits_frame, "All Limits")
+        if all_excel_bytes is not None:
+            st.download_button(
+                "Download all Excel",
+                data=all_excel_bytes,
+                file_name="oci-tenancy-all-limits.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                width="stretch",
+                key="limits_all_excel",
+            )
+        else:
+            st.caption(all_excel_error)
+
+    limit_summary = report.get("limits_summary") or {}
+    summary_cols = st.columns(4)
+    summary_cols[0].metric("Visible limits", f"{len(browser_frame.index):,}", delta=f"of {len(limits_frame.index):,}")
+    summary_cols[1].metric("Regions", len(limit_summary.get("regions", {})))
+    summary_cols[2].metric("Supported availability", limit_summary.get("availability_statuses", {}).get("Available", 0))
+    summary_cols[3].metric("Unsupported availability", limit_summary.get("availability_statuses", {}).get("Availability unsupported", 0))
+
+    browser_controls = st.columns([1, 1, 2])
+    with browser_controls[0]:
+        page_size = st.selectbox("Rows per page", options=[10, 20, 50], index=1, key="limit_page_size")
+    total_pages = max(1, math.ceil(len(browser_frame.index) / page_size))
+    current_page = min(int(st.session_state.get("limit_page", 1)), total_pages)
+    with browser_controls[1]:
+        current_page = st.number_input("Page", min_value=1, max_value=total_pages, value=current_page, step=1, key="limit_page_input")
+    st.session_state["limit_page"] = int(current_page)
+    browser_controls[2].markdown(
+        """
+        <div class="section-heading">Service limits</div>
+        <div class="section-caption">
+            Click a column header to sort. Use the eye action to open limit details, raw JSON, and per-row exports.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    page_start = (int(current_page) - 1) * page_size
+    page_end = min(page_start + page_size, len(browser_frame.index))
+    page_frame = browser_frame.iloc[page_start:page_end].reset_index(drop=True)
+    st.caption(f"Rows {page_start + 1}-{page_end} of {len(browser_frame.index):,}")
+
+    with st.container(border=True):
+        header_cols = st.columns([0.42, 0.9, 1.15, 1.2, 0.9, 1.0, 0.72, 0.72, 0.72, 0.9], gap="small")
+        header_cols[0].markdown("<div class='resource-header-label'>View</div>", unsafe_allow_html=True)
+        sortable_headers = [
+            ("region", "Region"),
+            ("service_label", "Service"),
+            ("limit_name", "Limit"),
+            ("scope_type", "Scope"),
+            ("availability_domain", "AD"),
+            ("allotted", "Allotted"),
+            ("used", "Used"),
+            ("available", "Avail"),
+            ("availability_status", "Status"),
+        ]
+        for index, (column_name, label) in enumerate(sortable_headers, start=1):
+            if header_cols[index].button(
+                _limit_sort_label(label, column_name),
+                key=f"limit_sort_{column_name}",
+                width="stretch",
+                type="secondary",
+            ):
+                _toggle_limit_sort(column_name)
+                st.rerun()
+        st.markdown("<div class='resource-table-divider'></div>", unsafe_allow_html=True)
+
+        for row_index, limit_row in page_frame.iterrows():
+            limit_payload = limit_row.to_dict()
+            row_cols = st.columns([0.42, 0.9, 1.15, 1.2, 0.9, 1.0, 0.72, 0.72, 0.72, 0.9], gap="small")
+            with row_cols[0]:
+                if st.button(
+                    "",
+                    icon=":material/visibility:",
+                    key=f"limit_view_{current_page}_{page_size}_{row_index}_{limit_payload.get('service_name', 'service')}_{limit_payload.get('limit_name', 'limit')}",
+                    help="Open limit details",
+                    width="content",
+                    type="secondary",
+                ):
+                    _queue_limit_dialog(limit_payload, size="expanded")
+            row_cols[1].markdown(_resource_cell_markup(limit_payload.get("region"), limit=18), unsafe_allow_html=True)
+            row_cols[2].markdown(_resource_cell_markup(limit_payload.get("service_label"), limit=22), unsafe_allow_html=True)
+            row_cols[3].markdown(_resource_cell_markup(limit_payload.get("limit_name"), limit=28), unsafe_allow_html=True)
+            row_cols[4].markdown(_resource_cell_markup(limit_payload.get("scope_type"), limit=14), unsafe_allow_html=True)
+            row_cols[5].markdown(_resource_cell_markup(limit_payload.get("availability_domain"), limit=18), unsafe_allow_html=True)
+            row_cols[6].markdown(_resource_cell_markup(limit_payload.get("allotted"), limit=14), unsafe_allow_html=True)
+            row_cols[7].markdown(_resource_cell_markup(limit_payload.get("used"), limit=14), unsafe_allow_html=True)
+            row_cols[8].markdown(_resource_cell_markup(limit_payload.get("available"), limit=14), unsafe_allow_html=True)
+            row_cols[9].markdown(_resource_cell_markup(limit_payload.get("availability_status"), limit=18), unsafe_allow_html=True)
+            st.markdown("<div class='resource-table-divider'></div>", unsafe_allow_html=True)
+
+    _show_queued_limit_dialog()
 
 
 def _render_resource_dialog(resource_payload: dict[str, Any], *, expanded: bool) -> None:
@@ -1335,13 +1832,19 @@ def _render_resource_dialog(resource_payload: dict[str, Any], *, expanded: bool)
                 {"field": "Service", "value": normalized.get("service") or "Unknown"},
                 {"field": "Compartment", "value": normalized.get("compartment_name") or "Unknown"},
                 {"field": "Created", "value": normalized.get("time_created") or "-"},
-                {"field": "OCID", "value": normalized.get("ocid") or "Unknown"},
             ]
         )
         if expanded:
             meta_cols = st.columns([1.1, 1.6])
             with meta_cols[0]:
                 st.dataframe(meta_rows, width="stretch", hide_index=True)
+                st.caption("OCID")
+                _copyable_text_widget(
+                    normalized.get("ocid"),
+                    key=f"dialog-ocid-expanded-{normalized.get('ocid', 'resource')}",
+                    show_full_text=True,
+                    height=58,
+                )
             details_payload = normalized.get("details") or {}
             with meta_cols[1]:
                 if details_payload:
@@ -1358,6 +1861,13 @@ def _render_resource_dialog(resource_payload: dict[str, Any], *, expanded: bool)
                     st.info("No additional details are available for this resource.")
         else:
             st.dataframe(meta_rows, width="stretch", hide_index=True)
+            st.caption("OCID")
+            _copyable_text_widget(
+                normalized.get("ocid"),
+                key=f"dialog-ocid-compact-{normalized.get('ocid', 'resource')}",
+                show_full_text=True,
+                height=58,
+            )
 
             details_payload = normalized.get("details") or {}
             if details_payload:
@@ -1416,6 +1926,126 @@ def _show_resource_dialog(resource_payload: dict[str, Any]) -> None:
 def _show_resource_dialog_expanded(resource_payload: dict[str, Any]) -> None:
     """Render the expanded resource detail dialog."""
     _render_resource_dialog(resource_payload, expanded=True)
+
+
+def _render_limit_dialog(limit_payload: dict[str, Any], *, expanded: bool) -> None:
+    """Render the content shared by the compact and expanded limit dialogs."""
+    normalized = _json_ready(limit_payload)
+    limit_json = _json_text(normalized)
+    limit_frame = pd.DataFrame([normalized])
+    detail_title = str(normalized.get("limit_name") or "Unnamed limit")
+
+    header_cols = st.columns([2.4, 0.95, 0.95, 0.8])
+    with header_cols[0]:
+        st.markdown(f"### {html.escape(detail_title)}")
+        st.markdown(
+            "<div class='detail-note'>Service-limit overview, raw JSON, and per-row downloads are available from this dialog.</div>",
+            unsafe_allow_html=True,
+        )
+    with header_cols[1]:
+        toggle_label = "Minimize" if expanded else "Maximize"
+        toggle_icon = ":material/close_fullscreen:" if expanded else ":material/open_in_full:"
+        if st.button(toggle_label, icon=toggle_icon, key=f"limit_dialog_toggle_{normalized.get('service_name', 'service')}_{normalized.get('limit_name', 'limit')}"):
+            _queue_limit_dialog(normalized, size="compact" if expanded else "expanded")
+            st.rerun()
+    with header_cols[2]:
+        st.download_button(
+            "Download JSON",
+            data=limit_json,
+            file_name="oci-service-limit.json",
+            mime="application/json",
+            key=f"limit_dialog_json_header_{normalized.get('service_name', 'service')}_{normalized.get('limit_name', 'limit')}",
+            width="stretch",
+        )
+    with header_cols[3]:
+        if st.button("Close", icon=":material/close:", key=f"limit_dialog_close_{normalized.get('service_name', 'service')}_{normalized.get('limit_name', 'limit')}"):
+            _clear_limit_dialog()
+            st.rerun()
+
+    summary_cols = st.columns(5)
+    summary_cols[0].metric("Allotted", str(normalized.get("allotted") or "-"))
+    summary_cols[1].metric("Used", str(normalized.get("used") or "-"))
+    summary_cols[2].metric("Available", str(normalized.get("available") or "-"))
+    summary_cols[3].metric("Scope", str(normalized.get("scope_type") or "-"))
+    summary_cols[4].metric("Status", str(normalized.get("availability_status") or "-"))
+
+    overview_tab, json_tab = st.tabs(["Overview", "JSON"])
+    with overview_tab:
+        meta_rows = pd.DataFrame(
+            [
+                {"field": "Region", "value": normalized.get("region") or "Unknown"},
+                {"field": "Service", "value": normalized.get("service_label") or normalized.get("service_name") or "Unknown"},
+                {"field": "Service key", "value": normalized.get("service_name") or "Unknown"},
+                {"field": "Availability domain", "value": normalized.get("availability_domain") or "-"},
+                {"field": "Effective quota", "value": normalized.get("effective_quota_value") or "-"},
+            ]
+        )
+        if expanded:
+            meta_cols = st.columns([1.0, 1.6])
+            with meta_cols[0]:
+                st.dataframe(meta_rows, width="stretch", hide_index=True)
+            with meta_cols[1]:
+                details_payload = normalized.get("details") or {}
+                if details_payload:
+                    detail_rows = [
+                        {
+                            "field": key,
+                            "value": _json_text(value) if isinstance(value, (dict, list, tuple)) else value,
+                        }
+                        for key, value in details_payload.items()
+                    ]
+                    st.caption("Additional details")
+                    st.dataframe(pd.DataFrame(detail_rows), width="stretch", hide_index=True)
+                else:
+                    st.info("No additional details are available for this service limit.")
+        else:
+            st.dataframe(meta_rows, width="stretch", hide_index=True)
+    with json_tab:
+        st.code(limit_json, language="json")
+        st.caption("Use the copy action in the code block toolbar for the raw JSON payload.")
+
+    action_cols = st.columns(3)
+    detail_excel_bytes, detail_excel_error = _build_excel_bytes(limit_frame, "Selected Limit")
+    detail_pdf_bytes, detail_pdf_error = _build_limit_detail_pdf_bytes(normalized, "OCI Service Limit Detail")
+
+    with action_cols[0]:
+        if detail_excel_bytes is not None:
+            st.download_button(
+                "Download Excel",
+                data=detail_excel_bytes,
+                file_name="oci-service-limit.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key=f"limit_dialog_excel_{normalized.get('service_name', 'service')}_{normalized.get('limit_name', 'limit')}",
+                width="stretch",
+            )
+        else:
+            st.caption(detail_excel_error)
+    with action_cols[1]:
+        if detail_pdf_bytes is not None:
+            st.download_button(
+                "Download PDF",
+                data=detail_pdf_bytes,
+                file_name="oci-service-limit.pdf",
+                mime="application/pdf",
+                key=f"limit_dialog_pdf_{normalized.get('service_name', 'service')}_{normalized.get('limit_name', 'limit')}",
+                width="stretch",
+            )
+        else:
+            st.caption(detail_pdf_error)
+    with action_cols[2]:
+        st.caption("Use Maximize for a wider detail view.")
+
+
+@st.dialog("Service limit")
+def _show_limit_dialog(limit_payload: dict[str, Any]) -> None:
+    """Render the compact service-limit detail dialog."""
+    _render_limit_dialog(limit_payload, expanded=False)
+
+
+@st.dialog("Service limit", width="large")
+def _show_limit_dialog_expanded(limit_payload: dict[str, Any]) -> None:
+    """Render the expanded service-limit detail dialog."""
+    _render_limit_dialog(limit_payload, expanded=True)
 
 
 def _show_activity(logs: list[dict[str, Any]]) -> None:
@@ -1623,6 +2253,12 @@ def main() -> None:
     st.session_state.setdefault("resource_dialog_size", "expanded")
     st.session_state.setdefault("resource_sort_column", "resource_type")
     st.session_state.setdefault("resource_sort_ascending", True)
+    st.session_state.setdefault("limit_dialog_size", "expanded")
+    st.session_state.setdefault("limit_sort_column", "service_label")
+    st.session_state.setdefault("limit_sort_ascending", True)
+    st.session_state.setdefault("live_auto_refresh", False)
+    if st.session_state["theme_name"] not in THEMES:
+        st.session_state["theme_name"] = "dune-light"
 
     _inject_styles(st.session_state["theme_name"])
     credentials = get_basic_auth_credentials()
@@ -1770,8 +2406,19 @@ def main() -> None:
             type="primary",
             disabled=active_running,
         )
+        refresh_live_view = st.button(
+            "Refresh live view",
+            width="stretch",
+            disabled=not active_running or selected_source != "live",
+        )
         if active_running:
-            st.info("A background collection is already running. The page will poll automatically.")
+            st.info("A background collection is already running.")
+        st.checkbox(
+            "Auto-refresh live collection",
+            key="live_auto_refresh",
+            disabled=not active_running or selected_source != "live",
+            help="Enable polling only when you want the live page to refresh itself continuously.",
+        )
 
     if theme_name != st.session_state["theme_name"]:
         st.session_state["theme_name"] = theme_name
@@ -1798,6 +2445,9 @@ def main() -> None:
         else:
             selected_source = "live"
 
+    if refresh_live_view:
+        st.rerun()
+
     _set_query_state(
         active_job_id=active_job_id,
         selected_source=selected_source,
@@ -1821,7 +2471,7 @@ def main() -> None:
 
     _show_run_status(active_job, report_mode, report)
 
-    if active_running:
+    if active_running and selected_source == "live" and st.session_state.get("live_auto_refresh", True):
         _schedule_refresh()
 
     if report is None:
@@ -1847,20 +2497,25 @@ def main() -> None:
         f"Generated `{report.get('generated_at') or 'In progress'}` | "
         f"Parallelism `{report.get('collection_options', {}).get('parallelism', '-')}` | "
         f"Deep workers `{report.get('collection_options', {}).get('deep_service_parallelism', '-')}` | "
+        f"Limits `{(report.get('limits_summary') or {}).get('limit_count', 0)}` across "
+        f"`{len((report.get('limits_summary') or {}).get('regions', {}))}` regions | "
         f"Mode `{report.get('collection_options', {}).get('collection_mode', '-')}`"
         f"{snapshot_note}"
     )
 
     all_resources = _resource_frame(report)
     filtered = _filter_resource_frame(all_resources)
+    all_limits = _limit_frame(report)
 
-    overview_tab, resources_tab, activity_tab, errors_tab, raw_tab = st.tabs(
-        ["Overview", "Resources", "Activity", "Errors", "Raw JSON"]
+    overview_tab, resources_tab, limits_tab, activity_tab, errors_tab, raw_tab = st.tabs(
+        ["Overview", "Resources", "Service Limits", "Activity", "Errors", "Raw JSON"]
     )
     with overview_tab:
         _show_overview(report, filtered, all_resources)
     with resources_tab:
-        _show_resources(filtered, all_resources)
+        _show_resources(filtered, all_resources, report)
+    with limits_tab:
+        _show_limits(report, all_limits)
     with activity_tab:
         _show_activity(activity_logs)
     with errors_tab:
@@ -1869,9 +2524,9 @@ def main() -> None:
         _show_raw(report, active_job, snapshot_wrapper)
 
     st.markdown(
-        """
+        f"""
         <div class="app-footer">
-            Version 0.0.8 | Creator: GenaiSolutions
+            Version {__version__} | Creator: GenaiSolutions
         </div>
         """,
         unsafe_allow_html=True,

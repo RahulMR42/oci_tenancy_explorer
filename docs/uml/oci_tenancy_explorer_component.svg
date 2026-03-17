@@ -17,7 +17,7 @@
   </defs>
 
   <rect width="1600" height="1020" fill="#f8f4ec"/>
-  <text x="60" y="56" class="title">OCI Tenancy Explorer Architecture</text>
+  <text x="60" y="56" class="title">OCI Tenancy Explorer Architecture (v0.1.1)</text>
 
   <rect x="50" y="90" width="420" height="330" class="pkg"/>
   <text x="72" y="124" class="label">Presentation</text>
@@ -32,8 +32,8 @@
 
   <rect x="90" y="282" width="340" height="92" class="app"/>
   <text x="121" y="319" class="label">User interactions</text>
-  <text x="121" y="346" class="small">Sign in, browse collections, inspect resources,</text>
-  <text x="121" y="366" class="small">download Excel/PDF, launch background refresh</text>
+  <text x="121" y="346" class="small">Sign in, see version 0.1.1, browse collections,</text>
+  <text x="121" y="366" class="small">inspect resources, download Excel/PDF, launch background refresh</text>
 
   <rect x="510" y="90" width="500" height="500" class="pkg"/>
   <text x="532" y="124" class="label">Application</text>

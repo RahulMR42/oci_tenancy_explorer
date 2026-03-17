@@ -1,5 +1,7 @@
 """OCI tenancy explorer package."""
 
+__version__ = "0.1.1"
+
 DEFAULT_OCI_CONFIG_PATH = "~/.oci/config"
 DEFAULT_OCI_PROFILE = "DEFAULT"
 DEFAULT_PARALLELISM = 4
@@ -18,5 +20,6 @@ __all__ = [
     "DEFAULT_OCI_CONFIG_PATH",
     "DEFAULT_OCI_PROFILE",
     "DEFAULT_PARALLELISM",
+    "__version__",
     "collect_tenancy_report",
 ]

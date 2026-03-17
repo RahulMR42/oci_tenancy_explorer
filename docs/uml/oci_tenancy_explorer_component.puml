@@ -1,5 +1,5 @@
 @startuml
-title OCI Tenancy Explorer Component Diagram
+title OCI Tenancy Explorer Component Diagram (v0.1.1)
 
 skinparam componentStyle rectangle
 skinparam packageStyle rectangle
@@ -36,7 +36,7 @@ BOOT --> VENV : Manage local environment
 BOOT --> PIP : Install or repair dependencies
 BOOT --> UI : Launch Streamlit
 
-User --> UI : Sign in\nView reports\nStart collection\nDownload exports
+User --> UI : Sign in\nSee version 0.1.1\nView reports\nStart collection\nDownload exports
 User --> CLI : Generate report from terminal
 
 UI --> AUTH : Validate credentials

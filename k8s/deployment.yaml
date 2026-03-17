@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oci-tenancy-explorer
+  namespace: oci-tenancy-explorer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oci-tenancy-explorer
+  template:
+    metadata:
+      labels:
+        app: oci-tenancy-explorer
+    spec:
+      containers:
+        - name: app
+          image: <imageurl:version>
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8501
+              name: http
+          env:
+            - name: OCI_EXPLORER_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: oci-tenancy-explorer-auth
+                  key: OCI_EXPLORER_USERNAME
+            - name: OCI_EXPLORER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: oci-tenancy-explorer-auth
+                  key: OCI_EXPLORER_PASSWORD
+            - name: OCI_EXPLORER_REGION_PARALLELISM
+              value: "4"
+            - name: OCI_EXPLORER_DEEP_SERVICE_PARALLELISM
+              value: "4"
+            - name: OCI_CLI_CONFIG_FILE
+              value: /root/.oci/config
+            - name: OCI_CONFIG_FILE
+              value: /root/.oci/config
+          volumeMounts:
+            - name: report-output
+              mountPath: /app/report-output
+            # - name: oci-config
+            #   mountPath: /root/.oci
+            #   readOnly: true
+          readinessProbe:
+            tcpSocket:
+              port: 8501
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 8501
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+      volumes:
+        - name: report-output
+          persistentVolumeClaim:
+            claimName: oci-tenancy-explorer-report-output
+        - name: oci-config
+          secret:
+            secretName: oci-tenancy-explorer-oci-config
+            defaultMode: 0400
