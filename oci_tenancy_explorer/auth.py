@@ -1,4 +1,5 @@
 from __future__ import annotations
+"""Local authentication helpers for the OCI Tenancy Explorer."""
 
 import base64
 from datetime import datetime, timezone
@@ -54,6 +55,7 @@ def _write_file_credentials(payload: dict[str, Any]) -> None:
 
 
 def get_basic_auth_credentials() -> dict[str, Any]:
+    """Resolve credentials from env vars, disk, or a generated local fallback."""
     env_password = os.getenv(PASSWORD_ENV_VAR)
     env_username = os.getenv(USERNAME_ENV_VAR) or DEFAULT_APP_USERNAME
     if env_password:
@@ -95,12 +97,14 @@ def get_basic_auth_credentials() -> dict[str, Any]:
 
 
 def verify_basic_auth(username: str, password: str, credentials: dict[str, Any]) -> bool:
+    """Validate submitted credentials against the resolved explorer credentials."""
     expected_username = str(credentials.get("username") or "")
     expected_password = str(credentials.get("password") or "")
     return hmac.compare_digest(username, expected_username) and hmac.compare_digest(password, expected_password)
 
 
 def create_auth_session(username: str, credentials: dict[str, Any], *, ttl_seconds: int = SESSION_TTL_SECONDS) -> str:
+    """Create a signed session token that survives reruns and timed refreshes."""
     expires_at = int(datetime.now(timezone.utc).timestamp()) + ttl_seconds
     payload = f"{username}:{expires_at}"
     secret = str(credentials.get("password") or "").encode("utf-8")
@@ -110,6 +114,7 @@ def create_auth_session(username: str, credentials: dict[str, Any], *, ttl_secon
 
 
 def verify_auth_session(token: str | None, credentials: dict[str, Any]) -> str | None:
+    """Validate a signed auth token and return the bound username when valid."""
     if not token:
         return None
     try:
@@ -135,6 +140,7 @@ def verify_auth_session(token: str | None, credentials: dict[str, Any]) -> str |
 
 
 def startup_lines(credentials: dict[str, Any]) -> list[str]:
+    """Build the auth bootstrap banner printed by `start.sh`."""
     lines = [
         "OCI Explorer basic auth",
         f"Username: {credentials['username']}",
@@ -153,6 +159,7 @@ def startup_lines(credentials: dict[str, Any]) -> list[str]:
 
 
 def main() -> None:
+    """Print the current auth bootstrap details for the startup script."""
     credentials = get_basic_auth_credentials()
     for line in startup_lines(credentials):
         print(line)

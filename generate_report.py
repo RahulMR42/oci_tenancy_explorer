@@ -6,6 +6,7 @@ from pathlib import Path
 
 from oci_tenancy_explorer import (
     DEFAULT_COLLECTION_MODE,
+    DEFAULT_DEEP_SERVICE_PARALLELISM,
     DEFAULT_OCI_CONFIG_PATH,
     DEFAULT_OCI_PROFILE,
     DEFAULT_PARALLELISM,
@@ -22,6 +23,12 @@ def parse_args() -> argparse.Namespace:
         default=DEFAULT_PARALLELISM,
         type=int,
         help="Maximum number of regions to collect in parallel.",
+    )
+    parser.add_argument(
+        "--deep-service-parallelism",
+        default=DEFAULT_DEEP_SERVICE_PARALLELISM,
+        type=int,
+        help="Maximum number of deep inventory service collectors to run in parallel within each region.",
     )
     parser.add_argument(
         "--collection-mode",
@@ -43,6 +50,7 @@ def main() -> None:
         config_path=args.config_file,
         profile_name=args.profile,
         parallelism=args.parallelism,
+        deep_service_parallelism=args.deep_service_parallelism,
         collection_mode=args.collection_mode,
     )
     payload = json.dumps(report, indent=2)

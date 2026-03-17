@@ -1,4 +1,5 @@
 from __future__ import annotations
+"""OCI SDK collection and report normalization for tenancy inventory data."""
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -7,6 +8,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 from threading import Lock
+import traceback
 from typing import Any, Callable, Iterable
 
 import oci
@@ -15,7 +17,10 @@ from oci.pagination import list_call_get_all_results
 DEFAULT_OCI_CONFIG_PATH = "~/.oci/config"
 DEFAULT_OCI_PROFILE = "DEFAULT"
 DEFAULT_PARALLELISM = 4
+DEFAULT_DEEP_SERVICE_PARALLELISM = 4
 DEFAULT_COLLECTION_MODE = "search"
+RESOURCE_SEARCH_QUERY = "query all resources where lifecycleState != 'DELETED'"
+EXCLUDED_RESOURCE_STATES = {"DELETED"}
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 
@@ -150,12 +155,32 @@ def _response_size_hint(headers: dict[str, Any]) -> int | None:
         return None
 
 
+def _resource_field(item: dict[str, Any], key: str, default: str = "Unknown") -> str:
+    value = item.get(key)
+    if value in (None, ""):
+        return default
+    return str(value)
+
+
+def _normalize_resource_state(value: Any) -> str:
+    """Normalize resource state strings for consistent filtering."""
+    if value is None:
+        return ""
+    return str(value).strip().upper().replace(" ", "_")
+
+
+def _is_excluded_resource_state(value: Any) -> bool:
+    """Return whether a resource state should be excluded from inventory results."""
+    return _normalize_resource_state(value) in EXCLUDED_RESOURCE_STATES
+
+
 def summarize_resources(resources: list[dict[str, Any]]) -> dict[str, Any]:
-    resource_types = Counter(item["resource_type"] for item in resources)
-    services = Counter(item["service"] for item in resources)
-    states = Counter(item["state"] or "Unknown" for item in resources)
-    regions = Counter(item["region"] for item in resources)
-    compartments = Counter(item["compartment_name"] for item in resources)
+    """Aggregate normalized resource rows into the overview summary structure."""
+    resource_types = Counter(_resource_field(item, "resource_type") for item in resources)
+    services = Counter(_resource_field(item, "service") for item in resources)
+    states = Counter(_resource_field(item, "state") for item in resources)
+    regions = Counter(_resource_field(item, "region") for item in resources)
+    compartments = Counter(_resource_field(item, "compartment_name") for item in resources)
 
     return {
         "resource_count": len(resources),
@@ -168,6 +193,7 @@ def summarize_resources(resources: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def normalize_collection_mode(mode: str | None) -> str:
+    """Normalize UI and CLI mode values to the supported collector modes."""
     if mode == "deep":
         return "deep"
     return "search"
@@ -183,6 +209,11 @@ def _estimate_operation_total_for_mode(region_count: int, compartment_count: int
     if normalize_collection_mode(collection_mode) == "search":
         return 4 + (3 * region_count)
     return _estimate_operation_total(region_count, compartment_count)
+
+
+def _coerce_deep_service_parallelism(value: int | None) -> int:
+    """Clamp deep-service worker counts to a safe positive integer."""
+    return max(1, int(value or 1))
 
 
 def _append_operation_log(
@@ -232,8 +263,8 @@ def _append_operation_log(
 
 
 def _append_error(
-    errors: list[dict[str, str]],
-    payload: dict[str, str],
+    errors: list[dict[str, Any]],
+    payload: dict[str, Any],
     *,
     write_lock: Lock | None = None,
 ) -> None:
@@ -244,11 +275,25 @@ def _append_error(
         errors.append(payload)
 
 
-def _snapshot_errors(errors: list[dict[str, str]], write_lock: Lock | None = None) -> list[dict[str, str]]:
+def _snapshot_errors(errors: list[dict[str, Any]], write_lock: Lock | None = None) -> list[dict[str, Any]]:
     if write_lock:
         with write_lock:
             return list(errors)
     return list(errors)
+
+
+def _error_payload(error: Exception) -> dict[str, Any]:
+    payload = {
+        "message": getattr(error, "message", None) or str(error),
+        "error_type": type(error).__name__,
+        "status": getattr(error, "status", None),
+        "code": getattr(error, "code", None),
+        "opc_request_id": getattr(error, "opc_request_id", None),
+        "target_service": getattr(error, "target_service", None),
+        "operation_name": getattr(error, "operation_name", None),
+        "traceback": "".join(traceback.format_exception(type(error), error, error.__traceback__)),
+    }
+    return {key: value for key, value in payload.items() if value not in (None, "")}
 
 
 def _sdk_call(
@@ -265,6 +310,7 @@ def _sdk_call(
     write_lock: Lock | None,
     **request: Any,
 ) -> Any:
+    """Wrap an OCI SDK call with timing, request sizing, and operation logging."""
     clean_request = _clean_value(request)
     started_at = datetime.now(timezone.utc)
     request_size_bytes = _estimate_payload_size(clean_request)
@@ -469,6 +515,8 @@ def _merge_resource_dict(existing: dict[str, Any], incoming: dict[str, Any]) -> 
 def _merge_resource_records(resource_index: dict[str, dict[str, Any]], records: list[ResourceRecord]) -> None:
     for record in records:
         payload = asdict(record)
+        if _is_excluded_resource_state(payload.get("state")):
+            continue
         ocid = payload["ocid"]
         if ocid in resource_index:
             resource_index[ocid] = _merge_resource_dict(resource_index[ocid], payload)
@@ -489,13 +537,14 @@ def _collect_resource_search(
     config: dict[str, Any],
     region_name: str,
     compartments: list[CompartmentRecord],
-    errors: list[dict[str, str]],
+    errors: list[dict[str, Any]],
     logs: list[dict[str, Any]],
     callback: ProgressCallback | None,
     write_lock: Lock | None,
 ) -> list[ResourceRecord]:
+    """Collect indexed resources for a single region via OCI Resource Search."""
     client = oci.resource_search.ResourceSearchClient(config)
-    search_details = oci.resource_search.models.StructuredSearchDetails(query="query all resources")
+    search_details = oci.resource_search.models.StructuredSearchDetails(query=RESOURCE_SEARCH_QUERY)
     compartment_map = {item.id: item for item in compartments}
     default_compartment = CompartmentRecord(id="unknown", name="Unknown", parent_id=None, description=None)
     records: list[ResourceRecord] = []
@@ -530,6 +579,9 @@ def _collect_resource_search(
             break
 
         for item in _search_result_items(response):
+            lifecycle_state = getattr(item, "lifecycle_state", None)
+            if _is_excluded_resource_state(lifecycle_state):
+                continue
             compartment_id = getattr(item, "compartment_id", None)
             compartment = compartment_map.get(compartment_id) or CompartmentRecord(
                 id=compartment_id or default_compartment.id,
@@ -555,7 +607,7 @@ def _collect_resource_search(
                     compartment_name=compartment.name,
                     name=_stringify(getattr(item, "display_name", None), getattr(item, "identifier", None)),
                     ocid=_stringify(getattr(item, "identifier", None)),
-                    state=getattr(item, "lifecycle_state", None),
+                    state=lifecycle_state,
                     time_created=_isoformat(getattr(item, "time_created", None)),
                     details=details,
                 )
@@ -569,7 +621,7 @@ def _collect_resource_search(
 
 
 def _record_error(
-    errors: list[dict[str, str]],
+    errors: list[dict[str, Any]],
     *,
     service: str,
     region: str,
@@ -583,7 +635,7 @@ def _record_error(
             "service": service,
             "region": region,
             "compartment": compartment.name if compartment else "Tenancy",
-            "message": str(error),
+            **_error_payload(error),
         },
         write_lock=write_lock,
     )
@@ -593,7 +645,7 @@ def _collect_instances(
     config: dict[str, Any],
     region_name: str,
     compartments: list[CompartmentRecord],
-    errors: list[dict[str, str]],
+    errors: list[dict[str, Any]],
     logs: list[dict[str, Any]],
     callback: ProgressCallback | None,
     write_lock: Lock | None,
@@ -647,7 +699,7 @@ def _collect_network(
     config: dict[str, Any],
     region_name: str,
     compartments: list[CompartmentRecord],
-    errors: list[dict[str, str]],
+    errors: list[dict[str, Any]],
     logs: list[dict[str, Any]],
     callback: ProgressCallback | None,
     write_lock: Lock | None,
@@ -739,7 +791,7 @@ def _collect_storage(
     region_name: str,
     compartments: list[CompartmentRecord],
     tenancy_id: str,
-    errors: list[dict[str, str]],
+    errors: list[dict[str, Any]],
     logs: list[dict[str, Any]],
     callback: ProgressCallback | None,
     write_lock: Lock | None,
@@ -897,7 +949,7 @@ def _collect_database(
     config: dict[str, Any],
     region_name: str,
     compartments: list[CompartmentRecord],
-    errors: list[dict[str, str]],
+    errors: list[dict[str, Any]],
     logs: list[dict[str, Any]],
     callback: ProgressCallback | None,
     write_lock: Lock | None,
@@ -951,7 +1003,7 @@ def _collect_load_balancers(
     config: dict[str, Any],
     region_name: str,
     compartments: list[CompartmentRecord],
-    errors: list[dict[str, str]],
+    errors: list[dict[str, Any]],
     logs: list[dict[str, Any]],
     callback: ProgressCallback | None,
     write_lock: Lock | None,
@@ -1007,14 +1059,17 @@ def _collect_region(
     region_name: str,
     compartments: list[CompartmentRecord],
     tenancy_id: str,
-    errors: list[dict[str, str]],
+    errors: list[dict[str, Any]],
     logs: list[dict[str, Any]],
     callback: ProgressCallback | None,
     write_lock: Lock | None,
     collection_mode: str,
+    deep_service_parallelism: int,
 ) -> list[dict[str, Any]]:
+    """Collect one region and emit a region-complete progress event."""
     region_config = _build_region_config(base_config, region_name)
     normalized_mode = normalize_collection_mode(collection_mode)
+    deep_service_parallelism = _coerce_deep_service_parallelism(deep_service_parallelism)
     _log_local_operation(
         logs=logs,
         callback=callback,
@@ -1024,7 +1079,12 @@ def _collect_region(
         region=region_name,
         compartment="Tenancy",
         message=f"Starting regional inventory sweep in {normalized_mode} mode.",
-        request={"region": region_name, "compartment_count": len(compartments), "collection_mode": normalized_mode},
+        request={
+            "region": region_name,
+            "compartment_count": len(compartments),
+            "collection_mode": normalized_mode,
+            "deep_service_parallelism": deep_service_parallelism,
+        },
         write_lock=write_lock,
     )
 
@@ -1035,26 +1095,22 @@ def _collect_region(
     )
 
     if normalized_mode == "deep":
-        _merge_resource_records(
-            region_resource_index,
-            _collect_instances(region_config, region_name, compartments, errors, logs, callback, write_lock),
-        )
-        _merge_resource_records(
-            region_resource_index,
-            _collect_network(region_config, region_name, compartments, errors, logs, callback, write_lock),
-        )
-        _merge_resource_records(
-            region_resource_index,
-            _collect_storage(region_config, region_name, compartments, tenancy_id, errors, logs, callback, write_lock),
-        )
-        _merge_resource_records(
-            region_resource_index,
-            _collect_database(region_config, region_name, compartments, errors, logs, callback, write_lock),
-        )
-        _merge_resource_records(
-            region_resource_index,
-            _collect_load_balancers(region_config, region_name, compartments, errors, logs, callback, write_lock),
-        )
+        deep_collectors = [
+            lambda: _collect_instances(region_config, region_name, compartments, errors, logs, callback, write_lock),
+            lambda: _collect_network(region_config, region_name, compartments, errors, logs, callback, write_lock),
+            lambda: _collect_storage(region_config, region_name, compartments, tenancy_id, errors, logs, callback, write_lock),
+            lambda: _collect_database(region_config, region_name, compartments, errors, logs, callback, write_lock),
+            lambda: _collect_load_balancers(region_config, region_name, compartments, errors, logs, callback, write_lock),
+        ]
+        worker_count = min(deep_service_parallelism, len(deep_collectors))
+        if worker_count == 1:
+            for collector in deep_collectors:
+                _merge_resource_records(region_resource_index, collector())
+        else:
+            with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix=f"oci-deep-{region_name}") as executor:
+                futures = [executor.submit(collector) for collector in deep_collectors]
+                for future in as_completed(futures):
+                    _merge_resource_records(region_resource_index, future.result())
 
     region_payload = list(region_resource_index.values())
     _emit(
@@ -1076,7 +1132,11 @@ def _collect_region(
         region=region_name,
         compartment="Tenancy",
         message="Finished regional inventory sweep.",
-        request={"region": region_name, "collection_mode": normalized_mode},
+        request={
+            "region": region_name,
+            "collection_mode": normalized_mode,
+            "deep_service_parallelism": deep_service_parallelism,
+        },
         response_item_count=len(region_payload),
         write_lock=write_lock,
     )
@@ -1088,12 +1148,15 @@ def collect_tenancy_report(
     profile_name: str = DEFAULT_OCI_PROFILE,
     progress_callback: ProgressCallback | None = None,
     parallelism: int = DEFAULT_PARALLELISM,
+    deep_service_parallelism: int = DEFAULT_DEEP_SERVICE_PARALLELISM,
     collection_mode: str = DEFAULT_COLLECTION_MODE,
 ) -> dict[str, Any]:
+    """Build a tenancy-wide report across subscribed regions and compartments."""
     operation_logs: list[dict[str, Any]] = []
-    errors: list[dict[str, str]] = []
+    errors: list[dict[str, Any]] = []
     write_lock = Lock()
     parallelism = max(1, int(parallelism))
+    deep_service_parallelism = _coerce_deep_service_parallelism(deep_service_parallelism)
     collection_mode = normalize_collection_mode(collection_mode)
 
     config, resolved_path = _load_config(config_path=config_path, profile_name=profile_name)
@@ -1176,6 +1239,7 @@ def collect_tenancy_report(
                 len(ready_regions), len(compartments), collection_mode
             ),
             "parallelism": parallelism,
+            "deep_service_parallelism": deep_service_parallelism,
             "collection_mode": collection_mode,
         },
     )
@@ -1193,6 +1257,7 @@ def collect_tenancy_report(
                     logs=operation_logs,
                     callback=progress_callback,
                     write_lock=write_lock,
+                    deep_service_parallelism=deep_service_parallelism,
                     collection_mode=collection_mode,
                 )
             )
@@ -1210,6 +1275,7 @@ def collect_tenancy_report(
                     logs=operation_logs,
                     callback=progress_callback,
                     write_lock=write_lock,
+                    deep_service_parallelism=deep_service_parallelism,
                     collection_mode=collection_mode,
                 ): region_name
                 for region_name in ready_regions
@@ -1219,12 +1285,13 @@ def collect_tenancy_report(
 
     resources.sort(
         key=lambda item: (
-            item["resource_type"],
-            item["region"],
-            item["compartment_name"].lower(),
-            item["name"].lower(),
+            _resource_field(item, "resource_type"),
+            _resource_field(item, "region"),
+            _resource_field(item, "compartment_name").lower(),
+            _resource_field(item, "name").lower(),
         )
     )
+    resources = [item for item in resources if not _is_excluded_resource_state(item.get("state"))]
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1238,6 +1305,7 @@ def collect_tenancy_report(
         "operation_logs": operation_logs,
         "collection_options": {
             "parallelism": parallelism,
+            "deep_service_parallelism": deep_service_parallelism,
             "collection_mode": collection_mode,
         },
     }

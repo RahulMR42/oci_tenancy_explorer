@@ -1,15 +1,18 @@
 from __future__ import annotations
+"""Background job orchestration for tenancy collection runs."""
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
+import traceback
 from typing import Any
 from uuid import uuid4
 
 from .inventory import (
     DEFAULT_COLLECTION_MODE,
+    DEFAULT_DEEP_SERVICE_PARALLELISM,
     DEFAULT_OCI_CONFIG_PATH,
     DEFAULT_OCI_PROFILE,
     DEFAULT_PARALLELISM,
@@ -39,7 +42,13 @@ def _empty_summary() -> dict[str, Any]:
     }
 
 
-def _empty_report(config_path: str, profile_name: str, parallelism: int, collection_mode: str) -> dict[str, Any]:
+def _empty_report(
+    config_path: str,
+    profile_name: str,
+    parallelism: int,
+    deep_service_parallelism: int,
+    collection_mode: str,
+) -> dict[str, Any]:
     return {
         "generated_at": None,
         "config": {
@@ -55,12 +64,14 @@ def _empty_report(config_path: str, profile_name: str, parallelism: int, collect
         "operation_logs": [],
         "collection_options": {
             "parallelism": parallelism,
+            "deep_service_parallelism": deep_service_parallelism,
             "collection_mode": collection_mode,
         },
     }
 
 
 def _update_event(job_id: str, event: dict[str, Any]) -> None:
+    """Merge an incremental collector event into the live in-memory job state."""
     with _LOCK:
         job = _JOBS.get(job_id)
         if job is None:
@@ -85,6 +96,7 @@ def _update_event(job_id: str, event: dict[str, Any]) -> None:
             partial_report["compartments"] = event["compartments"]
             partial_report["collection_options"] = {
                 "parallelism": event.get("parallelism", job["parallelism"]),
+                "deep_service_parallelism": event.get("deep_service_parallelism", job["deep_service_parallelism"]),
                 "collection_mode": event.get("collection_mode", job["collection_mode"]),
             }
             job["regions_total"] = len(event["regions"])
@@ -107,9 +119,14 @@ def _update_event(job_id: str, event: dict[str, Any]) -> None:
                 job["live_errors"].append(
                     {
                         "service": record["service"],
+                        "phase": record["phase"],
+                        "operation": record["operation"],
                         "region": record["region"],
                         "compartment": record["compartment"],
                         "message": record.get("message") or record["operation"],
+                        "error_type": record.get("error_type"),
+                        "request": record.get("request"),
+                        "response_headers": record.get("response_headers"),
                     }
                 )
                 partial_report["errors"] = list(job["live_errors"])
@@ -128,6 +145,7 @@ def _update_event(job_id: str, event: dict[str, Any]) -> None:
 
 
 def _run_job(job_id: str) -> None:
+    """Execute a queued job, capture failures, and persist completed results."""
     with _LOCK:
         job = _JOBS[job_id]
         job["status"] = "running"
@@ -139,6 +157,7 @@ def _run_job(job_id: str) -> None:
             config_path=job["config_path"],
             profile_name=job["profile_name"],
             parallelism=job["parallelism"],
+            deep_service_parallelism=job["deep_service_parallelism"],
             collection_mode=job["collection_mode"],
             progress_callback=lambda event: _update_event(job_id, event),
         )
@@ -148,6 +167,11 @@ def _run_job(job_id: str) -> None:
             job["status"] = "failed"
             job["finished_at"] = _now()
             job["error_message"] = str(error)
+            job["error_details"] = {
+                "message": str(error),
+                "error_type": type(error).__name__,
+                "traceback": "".join(traceback.format_exception(type(error), error, error.__traceback__)),
+            }
             job["last_message"] = str(error)
         return
 
@@ -171,10 +195,13 @@ def start_collection_job(
     config_path: str = DEFAULT_OCI_CONFIG_PATH,
     profile_name: str = DEFAULT_OCI_PROFILE,
     parallelism: int = DEFAULT_PARALLELISM,
+    deep_service_parallelism: int = DEFAULT_DEEP_SERVICE_PARALLELISM,
     collection_mode: str = DEFAULT_COLLECTION_MODE,
 ) -> str:
+    """Create a queued job and schedule it on the background executor."""
     job_id = uuid4().hex
     parallelism = max(1, int(parallelism))
+    deep_service_parallelism = max(1, int(deep_service_parallelism))
     collection_mode = normalize_collection_mode(collection_mode)
     with _LOCK:
         _JOBS[job_id] = {
@@ -187,6 +214,7 @@ def start_collection_job(
             "config_path": config_path,
             "profile_name": profile_name,
             "parallelism": parallelism,
+            "deep_service_parallelism": deep_service_parallelism,
             "collection_mode": collection_mode,
             "current_phase": None,
             "current_region": None,
@@ -194,6 +222,7 @@ def start_collection_job(
             "current_operation": None,
             "last_message": "Queued",
             "error_message": None,
+            "error_details": None,
             "operation_count": 0,
             "estimated_operation_count": None,
             "regions_total": 0,
@@ -203,7 +232,13 @@ def start_collection_job(
             "completed_regions": [],
             "live_errors": [],
             "operation_logs": [],
-            "partial_report": _empty_report(config_path, profile_name, parallelism, collection_mode),
+            "partial_report": _empty_report(
+                config_path,
+                profile_name,
+                parallelism,
+                deep_service_parallelism,
+                collection_mode,
+            ),
             "report": None,
             "saved_snapshot": None,
         }
@@ -213,6 +248,7 @@ def start_collection_job(
 
 
 def get_job_snapshot(job_id: str | None) -> dict[str, Any] | None:
+    """Return a defensive copy of the current job state for the given id."""
     if not job_id:
         return None
     with _LOCK:

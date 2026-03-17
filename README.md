@@ -1,27 +1,112 @@
 # OCI Tenancy Explorer
 
-Search and export a live inventory of your Oracle Cloud Infrastructure tenancy using the OCI Python SDK.
+OCI Tenancy Explorer is a Streamlit application for collecting, browsing, and exporting Oracle Cloud Infrastructure tenancy inventory with the OCI Python SDK.
 
-The app defaults to the standard OCI CLI conventions:
+Default OCI connection conventions:
 
 - Profile: `DEFAULT`
 - Config path: `~/.oci/config`
 
 ## Features
 
-- Collects tenancy-wide inventory across subscribed OCI regions.
-- Walks active compartments, including the tenancy root compartment.
-- Includes compute, networking, storage, database, and load balancer resources.
-- Defaults to a fast OCI Search based collection mode and supports a deeper per-service SDK mode when needed.
-- Supports configurable region-level parallelism to speed up collection.
-- Keeps the newest 5 completed collections on local disk under `report-output/collections`.
-- Lets you view any saved collection while a new one runs in the background.
-- Streams OCI SDK activity into the UI, including request parameters and any response size hints returned by OCI.
-- Provides global resource search plus filters for resource type, region, compartment, and lifecycle state.
-- Supports JSON, Excel, and PDF export for selected resource details, displayed reports, and filtered resources, plus JSON export for SDK activity logs.
-- Includes a light/dark appearance switch in the UI.
-- Requires a basic sign-in before opening the explorer. The default username is `oci`.
-- Includes a CLI entry point for generating the report without launching the UI.
+- Fast `search` mode backed by OCI Resource Search structured queries.
+- Optional `deep` mode that adds slower service-specific SDK sweeps.
+- Configurable region-level parallelism.
+- Configurable deep-service multithreading within each region for faster deep collections.
+- Background collection jobs with live progress and SDK activity logs.
+- Local retention of the latest 5 completed collections under `report-output/collections`.
+- Saved snapshot browsing while a new collection runs in the background.
+- Global search and sidebar filters for resource type, region, compartment, and state.
+- Resource browser with a row-level view action that opens a popup dialog.
+- Clickable resource headers for in-table sorting.
+- Active-resource aging column derived from `time_created`.
+- Excel and PDF export for filtered resources, full reports, and individual resource details.
+- Basic local sign-in gate with default username `oci`.
+- Theme support including `System`.
+
+## UI startup
+
+Preferred local startup:
+
+```bash
+./start.sh
+```
+
+`start.sh` handles:
+
+- virtualenv creation
+- `pip`, `setuptools`, and `wheel` upgrades
+- dependency install and repair from `requirements.txt`
+- requirement hash tracking
+- auth bootstrap output
+- Streamlit launch
+
+Optional overrides:
+
+```bash
+PYTHON_BIN=/path/to/python3 ./start.sh
+VENV_DIR=/custom/venv ./start.sh
+REQUIREMENTS_FILE=/custom/requirements.txt ./start.sh
+```
+
+Manual startup remains available:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+## Authentication
+
+- Default username: `oci`
+- Environment overrides:
+  - `OCI_EXPLORER_USERNAME`
+  - `OCI_EXPLORER_PASSWORD`
+- If no password is supplied, a random password is generated and stored in `report-output/auth/basic_auth.json`
+- `start.sh` prints the active credential source before the UI starts
+
+## Docker
+
+Build the container:
+
+```bash
+docker build -t oci-tenancy-explorer .
+```
+
+If you want OCI config files baked into the image, place them in a local `.oci/` folder in the repo root before building. The Docker image copies `.oci/` into `/root/.oci` automatically.
+
+Example:
+
+```bash
+mkdir -p .oci
+cp ~/.oci/config .oci/config
+cp ~/.oci/oci_api_key.pem .oci/oci_api_key.pem
+docker build -t oci-tenancy-explorer .
+```
+
+Run it with the default OCI config mounted into the container:
+
+```bash
+docker run --rm \
+  -p 8501:8501 \
+  -v "$HOME/.oci:/root/.oci:ro" \
+  -v "$(pwd)/report-output:/app/report-output" \
+  -e OCI_EXPLORER_REGION_PARALLELISM=6 \
+  -e OCI_EXPLORER_DEEP_SERVICE_PARALLELISM=4 \
+  -e OCI_EXPLORER_PASSWORD='change-me' \
+  oci-tenancy-explorer
+```
+
+Notes:
+
+- Inside the container, the default OCI config path becomes `/root/.oci/config`
+- The image sets `OCI_CLI_CONFIG_FILE=/root/.oci/config`
+- The image also exposes `OCI_EXPLORER_REGION_PARALLELISM` and `OCI_EXPLORER_DEEP_SERVICE_PARALLELISM` for default UI threading values
+- Runtime volume mounts are safer than baking secrets into the image
+- Persist `report-output` as a volume if you want saved collections and generated auth files to survive container restarts
+- You can still override the config path from the UI if you mount it elsewhere
 
 ## Resource coverage
 
@@ -34,65 +119,25 @@ The app defaults to the standard OCI CLI conventions:
 - DB systems
 - Load balancers
 
-## Setup
+Fast `search` mode can also surface other indexed OCI resource types through Resource Search.
+
+## Long-running collection behavior
+
+- `Create new collection` starts a background job
+- `Parallel regions` controls region fan-out
+- `Deep service workers` controls multithreaded service collection inside each region when `Deep inventory` is selected
+- `Fast search` is the recommended default for large tenancies
+- `Deep inventory` adds slower SDK calls for richer detail, but now runs service collectors in parallel
+- Saved collections stay available while a new run executes
+- The `Activity` tab shows the SDK operations running behind the scenes
+- The `Errors` tab keeps partial-failure details visible without blocking the rest of the report
+
+## CLI usage
+
+Generate a report without the Streamlit UI:
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-## Start the UI
-
-Preferred:
-
-```bash
-./start.sh
-```
-
-Direct:
-
-```bash
-source .venv/bin/activate
-streamlit run app.py
-```
-
-`start.sh` checks that `.venv` exists and that `oci`, `pandas`, and `streamlit` are installed before starting Streamlit.
-It also prints the active basic-auth username and password source before launch.
-
-## Basic authentication
-
-- Default username: `oci`
-- If `OCI_EXPLORER_PASSWORD` is not set, the app generates a random password and stores it in `report-output/auth/basic_auth.json`
-- Optional overrides:
-  - `OCI_EXPLORER_USERNAME`
-  - `OCI_EXPLORER_PASSWORD`
-- `./start.sh` prints the current username and either the generated password or the environment-based password source before Streamlit starts
-
-## Documentation
-
-- Architecture: [ARCHITECTURE.md](/Users/rahulmr/LocalMaster/GENAI/my_genai/cd_experiments/ocitenancyexplorer/docs/ARCHITECTURE.md)
-- UML component diagram: [oci_tenancy_explorer_component.puml](/Users/rahulmr/LocalMaster/GENAI/my_genai/cd_experiments/ocitenancyexplorer/docs/uml/oci_tenancy_explorer_component.puml)
-
-## How the UI behaves during long refreshes
-
-- `Create new collection` launches a background tenancy collection job.
-- `Collection mode` lets you choose `Fast search` or `Deep inventory`.
-- `Parallel regions` controls how many OCI regions are collected at the same time.
-- The last 5 completed collections remain available on local disk.
-- If saved collections exist, you can pick one and keep viewing it while a new background run executes.
-- If no saved collection exists yet, the UI falls back to the live partial refresh.
-- The `Activity` tab shows the OCI SDK operations taking place behind the scenes.
-- The selected resource detail panel can export the chosen resource as JSON, Excel, or PDF.
-- The `Resources` tab can export the filtered result set as JSON, Excel, or PDF.
-- The `Raw JSON` tab can export the displayed report as JSON, Excel, or PDF.
-- Request size values are local estimates based on the serialized SDK arguments.
-- Response size values are only hints and appear when OCI returns headers such as `content-length`.
-
-## Generate JSON from the CLI
-
-```bash
-python generate_report.py --collection-mode search --parallelism 4 --output report-output/oci-tenancy-report.json
+python generate_report.py --collection-mode search --parallelism 4 --deep-service-parallelism 4 --output report-output/oci-tenancy-report.json
 ```
 
 Optional flags:
@@ -101,13 +146,59 @@ Optional flags:
 - `--profile SOME_PROFILE`
 - `--collection-mode search|deep`
 - `--parallelism 4`
-- `--output -` to print the report to stdout
+- `--deep-service-parallelism 4`
+- `--output -`
+
+## Documentation
+
+- Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- UML source: [docs/uml/oci_tenancy_explorer_component.puml](docs/uml/oci_tenancy_explorer_component.puml)
+- Diagram asset: [docs/uml/oci_tenancy_explorer_component.svg](docs/uml/oci_tenancy_explorer_component.svg)
+
+## Architecture diagram
+
+![OCI Tenancy Explorer Architecture](docs/uml/oci_tenancy_explorer_component.svg)
+
+```mermaid
+flowchart TD
+    U[User]
+    BOOT[start.sh]
+    UI[Streamlit UI\napp.py]
+    AUTH[Basic Auth\nauth.py]
+    JM[Job Manager\njob_manager.py]
+    INV[Inventory Collector\ninventory.py]
+    ST[Snapshot Storage\nstorage.py]
+    CLI[CLI Generator\ngenerate_report.py]
+    DOCKER[Dockerfile]
+    SNAP[(report-output/collections)]
+    AUTHSTORE[(report-output/auth)]
+    SDK[OCI Python SDK]
+    SEARCH[OCI Resource Search]
+    APIs[OCI Service APIs]
+
+    U --> BOOT
+    U --> DOCKER
+    U --> UI
+    U --> CLI
+    BOOT --> UI
+    UI --> AUTH
+    AUTH --> AUTHSTORE
+    UI --> JM
+    UI --> ST
+    JM --> INV
+    JM --> ST
+    CLI --> INV
+    ST --> SNAP
+    INV --> SDK
+    SDK --> SEARCH
+    SDK --> APIs
+```
 
 ## Notes
 
-- The app uses the OCI Python SDK directly. It does not shell out to the OCI CLI while collecting inventory.
-- Fast search mode uses OCI Resource Search structured queries and is best for broad tenancy coverage with fewer calls.
-- Deep inventory mode adds slower service-specific SDK calls for richer details and broader non-indexed coverage.
-- The report continues when individual OCI API calls fail, and surfaces those failures in the UI and JSON output.
-- The inventory is only as complete as the permissions granted to the configured OCI user or instance principal.
-- The built-in login is a basic local gate for the Streamlit app, not a replacement for a full identity provider or reverse-proxy auth layer.
+- The explorer uses the OCI Python SDK directly and does not shell out to the OCI CLI for collection.
+- Fast mode should be the default for large tenancies because it minimizes API volume.
+- Deep mode is better used selectively when richer per-service detail is worth the runtime cost.
+- The report stays usable when individual OCI API calls fail; those failures surface in the UI and exported payloads.
+- Inventory quality depends on the permissions granted to the configured OCI principal.
+- The built-in sign-in is a lightweight local gate, not a replacement for enterprise SSO or reverse-proxy auth.

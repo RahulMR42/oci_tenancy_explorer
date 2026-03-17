@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1020" viewBox="0 0 1600 1020">
+  <defs>
+    <style>
+      .title { font: 700 30px Arial, sans-serif; fill: #14213d; }
+      .label { font: 600 16px Arial, sans-serif; fill: #14213d; }
+      .text { font: 500 15px Arial, sans-serif; fill: #1f2937; }
+      .small { font: 500 13px Arial, sans-serif; fill: #425466; }
+      .pkg { fill: #fffaf2; stroke: #c9a66b; stroke-width: 2; rx: 22; }
+      .app { fill: #eef6f6; stroke: #0f766e; stroke-width: 2; rx: 18; }
+      .ext { fill: #f4f7fb; stroke: #4f6b8a; stroke-width: 2; rx: 18; }
+      .store { fill: #fff5f2; stroke: #b45309; stroke-width: 2; rx: 18; }
+      .edge { stroke: #52607a; stroke-width: 2.5; fill: none; marker-end: url(#arrow); }
+    </style>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,5 L0,10 z" fill="#52607a"/>
+    </marker>
+  </defs>
+
+  <rect width="1600" height="1020" fill="#f8f4ec"/>
+  <text x="60" y="56" class="title">OCI Tenancy Explorer Architecture</text>
+
+  <rect x="50" y="90" width="420" height="330" class="pkg"/>
+  <text x="72" y="124" class="label">Presentation</text>
+
+  <rect x="90" y="155" width="150" height="88" class="app"/>
+  <text x="118" y="193" class="label">Bootstrap</text>
+  <text x="131" y="218" class="text">start.sh</text>
+
+  <rect x="270" y="155" width="160" height="88" class="app"/>
+  <text x="314" y="193" class="label">Streamlit UI</text>
+  <text x="327" y="218" class="text">app.py</text>
+
+  <rect x="90" y="282" width="340" height="92" class="app"/>
+  <text x="121" y="319" class="label">User interactions</text>
+  <text x="121" y="346" class="small">Sign in, browse collections, inspect resources,</text>
+  <text x="121" y="366" class="small">download Excel/PDF, launch background refresh</text>
+
+  <rect x="510" y="90" width="500" height="500" class="pkg"/>
+  <text x="532" y="124" class="label">Application</text>
+
+  <rect x="550" y="155" width="180" height="86" class="app"/>
+  <text x="589" y="191" class="label">Basic Auth</text>
+  <text x="604" y="216" class="text">auth.py</text>
+
+  <rect x="780" y="155" width="190" height="86" class="app"/>
+  <text x="817" y="191" class="label">Job Manager</text>
+  <text x="819" y="216" class="text">job_manager.py</text>
+
+  <rect x="550" y="283" width="420" height="110" class="app"/>
+  <text x="683" y="320" class="label">Inventory Collector</text>
+  <text x="723" y="345" class="text">inventory.py</text>
+  <text x="584" y="372" class="small">Fast search mode, deep mode, parallel regions,</text>
+  <text x="623" y="392" class="small">operation logging and error capture</text>
+
+  <rect x="550" y="430" width="180" height="88" class="app"/>
+  <text x="576" y="466" class="label">Snapshot Storage</text>
+  <text x="606" y="491" class="text">storage.py</text>
+
+  <rect x="780" y="430" width="190" height="88" class="app"/>
+  <text x="814" y="466" class="label">CLI Generator</text>
+  <text x="811" y="491" class="text">generate_report.py</text>
+
+  <rect x="1050" y="90" width="500" height="760" class="pkg"/>
+  <text x="1072" y="124" class="label">External systems and local stores</text>
+
+  <rect x="1090" y="155" width="180" height="82" class="ext"/>
+  <text x="1122" y="191" class="label">Python runtime</text>
+  <text x="1144" y="216" class="text">python3</text>
+
+  <rect x="1310" y="155" width="190" height="82" class="ext"/>
+  <text x="1357" y="191" class="label">Dependency sync</text>
+  <text x="1341" y="216" class="text">pip + requirements.txt</text>
+
+  <rect x="1090" y="270" width="180" height="86" class="store"/>
+  <text x="1133" y="306" class="label">Virtualenv</text>
+  <text x="1155" y="331" class="text">.venv</text>
+
+  <rect x="1310" y="270" width="190" height="86" class="store"/>
+  <text x="1350" y="306" class="label">Auth store</text>
+  <text x="1332" y="331" class="text">report-output/auth</text>
+
+  <rect x="1090" y="390" width="180" height="86" class="ext"/>
+  <text x="1121" y="426" class="label">OCI Python SDK</text>
+
+  <rect x="1310" y="390" width="190" height="86" class="ext"/>
+  <text x="1332" y="426" class="label">OCI Resource Search</text>
+
+  <rect x="1090" y="510" width="180" height="86" class="ext"/>
+  <text x="1124" y="546" class="label">OCI Service APIs</text>
+
+  <rect x="1310" y="510" width="190" height="86" class="store"/>
+  <text x="1344" y="546" class="label">Saved collections</text>
+  <text x="1320" y="571" class="text">report-output/collections</text>
+
+  <rect x="1090" y="630" width="410" height="140" class="ext"/>
+  <text x="1213" y="666" class="label">OCI tenancy data plane</text>
+  <text x="1124" y="694" class="small">Subscribed regions, compartments, indexed search results,</text>
+  <text x="1134" y="714" class="small">service-specific list calls, headers, request IDs and errors</text>
+
+  <rect x="90" y="470" width="250" height="92" class="store"/>
+  <text x="130" y="506" class="label">README and docs</text>
+  <text x="121" y="531" class="text">README.md, ARCHITECTURE.md, UML</text>
+
+  <path d="M240 199 L270 199" class="edge"/>
+  <path d="M350 243 L350 282" class="edge"/>
+  <path d="M430 199 L550 199" class="edge"/>
+  <path d="M430 330 L550 330" class="edge"/>
+  <path d="M730 199 L780 199" class="edge"/>
+  <path d="M875 241 L875 283" class="edge"/>
+  <path d="M640 241 L640 283" class="edge"/>
+  <path d="M640 393 L640 430" class="edge"/>
+  <path d="M875 393 L875 430" class="edge"/>
+  <path d="M970 199 L1090 199" class="edge"/>
+  <path d="M640 198 L1310 313" class="edge"/>
+  <path d="M970 330 L1090 433" class="edge"/>
+  <path d="M970 330 L1310 433" class="edge"/>
+  <path d="M970 330 L1090 553" class="edge"/>
+  <path d="M730 474 L1310 553" class="edge"/>
+  <path d="M875 474 L1090 553" class="edge"/>
+  <path d="M240 516 L90 199" class="edge"/>
+  <path d="M240 516 L270 199" class="edge"/>
+  <path d="M1180 237 L1180 270" class="edge"/>
+  <path d="M1405 237 L1405 270" class="edge"/>
+  <path d="M1180 476 L1180 630" class="edge"/>
+  <path d="M1405 476 L1295 630" class="edge"/>
+  <path d="M1180 596 L1180 630" class="edge"/>
+  <path d="M1480 596 L1405 630" class="edge"/>
+</svg>

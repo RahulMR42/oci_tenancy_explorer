@@ -7,6 +7,7 @@ skinparam packageStyle rectangle
 actor User
 
 package "Presentation" {
+  [Bootstrap Launcher\nstart.sh] as BOOT
   [Streamlit UI\napp.py] as UI
 }
 
@@ -19,12 +20,21 @@ package "Application" {
 }
 
 package "External Systems" {
+  [Python Interpreter] as PY
+  [pip + requirements.txt] as PIP
   [OCI Python SDK] as SDK
   [OCI Resource Search] as SEARCH
   [OCI Service APIs] as APIs
+  database "Local Virtualenv\n.venv" as VENV
   database "Local Auth Store\nreport-output/auth" as AUTHSTORE
   database "Local Snapshots\nreport-output/collections" as SNAP
 }
+
+User --> BOOT : Start application
+BOOT --> PY : Create venv if needed
+BOOT --> VENV : Manage local environment
+BOOT --> PIP : Install or repair dependencies
+BOOT --> UI : Launch Streamlit
 
 User --> UI : Sign in\nView reports\nStart collection\nDownload exports
 User --> CLI : Generate report from terminal

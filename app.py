@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+
+import math
 from io import BytesIO
 from datetime import datetime, timezone
 import html
 import json
+import os
 from typing import Any
 
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
+from streamlit.runtime.scriptrunner_utils.script_run_context import get_script_run_ctx
 
 from oci_tenancy_explorer import (
     DEFAULT_COLLECTION_MODE,
+    DEFAULT_DEEP_SERVICE_PARALLELISM,
     DEFAULT_OCI_CONFIG_PATH,
     DEFAULT_OCI_PROFILE,
     DEFAULT_PARALLELISM,
@@ -27,6 +31,7 @@ from oci_tenancy_explorer.auth import (
     verify_basic_auth,
 )
 from oci_tenancy_explorer.job_manager import get_job_snapshot, start_collection_job
+from oci_tenancy_explorer.presence import active_user_count, remove_session, touch_session
 from oci_tenancy_explorer.storage import load_saved_collection, list_saved_collections
 
 RESOURCE_COLUMNS = [
@@ -39,6 +44,7 @@ RESOURCE_COLUMNS = [
     "ocid",
     "state",
     "time_created",
+    "age",
     "details",
 ]
 
@@ -58,30 +64,161 @@ OPERATION_COLUMNS = [
     "error_type",
 ]
 
+THEMES: dict[str, dict[str, str]] = {
+    "dune-light": {
+        "label": "Dune Light",
+        "paper": "#f7f4ed",
+        "card": "rgba(255, 250, 241, 0.94)",
+        "ink": "#14213d",
+        "muted": "#52607a",
+        "line": "rgba(20, 33, 61, 0.1)",
+        "sidebar": "rgba(247, 242, 232, 0.92)",
+        "tab": "rgba(255, 250, 241, 0.72)",
+        "hero_start": "rgba(20, 33, 61, 0.96)",
+        "hero_end": "rgba(15, 118, 110, 0.9)",
+        "hero_text": "#f4f1e8",
+        "hero_muted": "rgba(244, 241, 232, 0.88)",
+        "background": """
+            radial-gradient(circle at top right, rgba(15, 118, 110, 0.18), transparent 28%),
+            radial-gradient(circle at left 15%, rgba(199, 134, 61, 0.16), transparent 24%),
+            linear-gradient(180deg, #f9f6ef 0%, #f2ecdf 100%)
+        """,
+    },
+    "harbor-light": {
+        "label": "Harbor Light",
+        "paper": "#eef6f6",
+        "card": "rgba(250, 255, 255, 0.92)",
+        "ink": "#11343c",
+        "muted": "#4d6870",
+        "line": "rgba(17, 52, 60, 0.12)",
+        "sidebar": "rgba(237, 247, 247, 0.92)",
+        "tab": "rgba(240, 250, 250, 0.82)",
+        "hero_start": "rgba(17, 52, 60, 0.96)",
+        "hero_end": "rgba(14, 116, 144, 0.9)",
+        "hero_text": "#effbfb",
+        "hero_muted": "rgba(239, 251, 251, 0.88)",
+        "background": """
+            radial-gradient(circle at top right, rgba(14, 165, 233, 0.16), transparent 30%),
+            radial-gradient(circle at left 20%, rgba(45, 212, 191, 0.15), transparent 26%),
+            linear-gradient(180deg, #f6fbfb 0%, #e7f2f2 100%)
+        """,
+    },
+    "copper-light": {
+        "label": "Copper Light",
+        "paper": "#fbf1eb",
+        "card": "rgba(255, 247, 242, 0.94)",
+        "ink": "#3b1f1b",
+        "muted": "#7b5a4f",
+        "line": "rgba(59, 31, 27, 0.11)",
+        "sidebar": "rgba(251, 240, 233, 0.94)",
+        "tab": "rgba(255, 245, 239, 0.82)",
+        "hero_start": "rgba(59, 31, 27, 0.96)",
+        "hero_end": "rgba(180, 83, 9, 0.9)",
+        "hero_text": "#fff2e8",
+        "hero_muted": "rgba(255, 242, 232, 0.86)",
+        "background": """
+            radial-gradient(circle at top right, rgba(251, 146, 60, 0.18), transparent 28%),
+            radial-gradient(circle at left 18%, rgba(190, 24, 93, 0.10), transparent 24%),
+            linear-gradient(180deg, #fff8f3 0%, #f6e7dc 100%)
+        """,
+    },
+    "midnight-dark": {
+        "label": "Midnight Dark",
+        "paper": "#0b1220",
+        "card": "rgba(15, 23, 42, 0.94)",
+        "ink": "#e5eef7",
+        "muted": "#9fb0c4",
+        "line": "rgba(226, 232, 240, 0.12)",
+        "sidebar": "rgba(10, 18, 32, 0.95)",
+        "tab": "rgba(18, 29, 51, 0.92)",
+        "hero_start": "rgba(15, 23, 42, 0.98)",
+        "hero_end": "rgba(3, 105, 161, 0.92)",
+        "hero_text": "#f8fbff",
+        "hero_muted": "rgba(226, 238, 247, 0.86)",
+        "background": """
+            radial-gradient(circle at top right, rgba(56, 189, 248, 0.18), transparent 30%),
+            radial-gradient(circle at left 18%, rgba(16, 185, 129, 0.12), transparent 25%),
+            linear-gradient(180deg, #08111f 0%, #101a2f 100%)
+        """,
+    },
+    "system-auto": {
+        "label": "System",
+        "paper": "#f7f4ed",
+        "card": "rgba(255, 250, 241, 0.94)",
+        "ink": "#14213d",
+        "muted": "#52607a",
+        "line": "rgba(20, 33, 61, 0.1)",
+        "sidebar": "rgba(247, 242, 232, 0.92)",
+        "tab": "rgba(255, 250, 241, 0.72)",
+        "hero_start": "rgba(20, 33, 61, 0.96)",
+        "hero_end": "rgba(15, 118, 110, 0.9)",
+        "hero_text": "#f4f1e8",
+        "hero_muted": "rgba(244, 241, 232, 0.88)",
+        "background": """
+            radial-gradient(circle at top right, rgba(15, 118, 110, 0.18), transparent 28%),
+            radial-gradient(circle at left 15%, rgba(199, 134, 61, 0.16), transparent 24%),
+            linear-gradient(180deg, #f9f6ef 0%, #f2ecdf 100%)
+        """,
+    },
+}
+
+ACTIVE_RESOURCE_STATES = {
+    "ACTIVE",
+    "ATTACHED",
+    "AVAILABLE",
+    "BOUND",
+    "ENABLED",
+    "IN_SERVICE",
+    "ONLINE",
+    "READY",
+    "RUNNING",
+    "UP",
+}
+HIDDEN_RESOURCE_STATES = {"DELETED"}
+
 st.set_page_config(page_title="OCI Tenancy Explorer", layout="wide")
 
 
-def _inject_styles(appearance_mode: str) -> None:
-    if appearance_mode == "dark":
-        paper = "#0d1b2a"
-        card = "rgba(17, 24, 39, 0.92)"
-        ink = "#f3f4f6"
-        line = "rgba(255, 255, 255, 0.12)"
-        app_background = """
-                radial-gradient(circle at top right, rgba(56, 189, 248, 0.14), transparent 28%),
-                radial-gradient(circle at left 15%, rgba(245, 158, 11, 0.12), transparent 24%),
-                linear-gradient(180deg, #0b1220 0%, #111827 100%)
+def _inject_styles(theme_name: str) -> None:
+    """Inject theme-aware CSS for the selected visual style."""
+    theme = THEMES.get(theme_name, THEMES["dune-light"])
+    system_theme_block = ""
+    if theme_name == "system-auto":
+        dark = THEMES["midnight-dark"]
+        system_theme_block = """
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --paper: __SYS_PAPER__;
+                --card: __SYS_CARD__;
+                --ink: __SYS_INK__;
+                --muted: __SYS_MUTED__;
+                --line: __SYS_LINE__;
+                --sidebar: __SYS_SIDEBAR__;
+                --tab: __SYS_TAB__;
+                --hero-start: __SYS_HERO_START__;
+                --hero-end: __SYS_HERO_END__;
+                --hero-text: __SYS_HERO_TEXT__;
+                --hero-muted: __SYS_HERO_MUTED__;
+            }
+            .stApp {
+                background: __SYS_BACKGROUND__;
+            }
+        }
         """
-    else:
-        paper = "#f7f4ed"
-        card = "rgba(255, 250, 241, 0.94)"
-        ink = "#14213d"
-        line = "rgba(20, 33, 61, 0.1)"
-        app_background = """
-                radial-gradient(circle at top right, rgba(15, 118, 110, 0.18), transparent 28%),
-                radial-gradient(circle at left 15%, rgba(199, 134, 61, 0.16), transparent 24%),
-                linear-gradient(180deg, #f9f6ef 0%, #f2ecdf 100%)
-        """
+        system_theme_block = (
+            system_theme_block.replace("__SYS_PAPER__", dark["paper"])
+            .replace("__SYS_CARD__", dark["card"])
+            .replace("__SYS_INK__", dark["ink"])
+            .replace("__SYS_MUTED__", dark["muted"])
+            .replace("__SYS_LINE__", dark["line"])
+            .replace("__SYS_SIDEBAR__", dark["sidebar"])
+            .replace("__SYS_TAB__", dark["tab"])
+            .replace("__SYS_HERO_START__", dark["hero_start"])
+            .replace("__SYS_HERO_END__", dark["hero_end"])
+            .replace("__SYS_HERO_TEXT__", dark["hero_text"])
+            .replace("__SYS_HERO_MUTED__", dark["hero_muted"])
+            .replace("__SYS_BACKGROUND__", dark["background"].strip())
+        )
 
     style_block = """
         <style>
@@ -89,30 +226,112 @@ def _inject_styles(appearance_mode: str) -> None:
             --paper: __PAPER__;
             --card: __CARD__;
             --ink: __INK__;
+            --muted: __MUTED__;
             --line: __LINE__;
+            --sidebar: __SIDEBAR__;
+            --tab: __TAB__;
+            --hero-start: __HERO_START__;
+            --hero-end: __HERO_END__;
+            --hero-text: __HERO_TEXT__;
+            --hero-muted: __HERO_MUTED__;
         }
         .stApp {
             background: __APP_BACKGROUND__;
-            color: var(--ink);
+            color: var(--ink) !important;
+            font-family: "Avenir Next", "Segoe UI", "Helvetica Neue", sans-serif;
+        }
+        header[data-testid="stHeader"] {
+            background: transparent !important;
+            border-bottom: none !important;
+            box-shadow: none !important;
+        }
+        [data-testid="stAppViewContainer"] > .main {
+            padding-top: 1.25rem;
+        }
+        .stApp,
+        .stApp p,
+        .stApp label,
+        .stApp span,
+        .stApp div,
+        .stApp li,
+        .stApp strong,
+        .stApp small,
+        .stApp code {
+            color: var(--ink) !important;
+        }
+        .stApp h1,
+        .stApp h2,
+        .stApp h3,
+        .stApp h4,
+        .stApp h5,
+        .stApp h6,
+        .stMarkdown h1,
+        .stMarkdown h2,
+        .stMarkdown h3,
+        .stMarkdown h4,
+        .stMarkdown h5,
+        .stMarkdown h6,
+        [data-testid="stHeading"] h1,
+        [data-testid="stHeading"] h2,
+        [data-testid="stHeading"] h3,
+        [data-testid="stHeading"] h4,
+        [data-testid="stHeading"] h5,
+        [data-testid="stHeading"] h6 {
+            color: var(--ink) !important;
+        }
+        [data-testid="stSidebar"] {
+            background: var(--sidebar);
+            border-right: 1px solid var(--line);
+        }
+        [data-testid="stSidebar"] *,
+        [data-testid="stSidebar"] label,
+        [data-testid="stSidebar"] p,
+        [data-testid="stSidebar"] h1,
+        [data-testid="stSidebar"] h2,
+        [data-testid="stSidebar"] h3 {
+            color: var(--ink) !important;
         }
         .hero {
-            background: linear-gradient(135deg, rgba(20, 33, 61, 0.96), rgba(15, 118, 110, 0.9));
+            background: linear-gradient(135deg, var(--hero-start), var(--hero-end));
             border: 1px solid rgba(255, 255, 255, 0.08);
             border-radius: 24px;
-            padding: 1.6rem 1.8rem;
+            padding: 1.7rem 1.9rem;
             margin-bottom: 1rem;
             box-shadow: 0 24px 70px rgba(20, 33, 61, 0.12);
-            color: #f4f1e8;
+            color: var(--hero-text) !important;
+            position: relative;
+            overflow: hidden;
+        }
+        .hero::after {
+            content: "";
+            position: absolute;
+            inset: auto -6% -22% auto;
+            width: 16rem;
+            height: 16rem;
+            background: radial-gradient(circle, rgba(255, 255, 255, 0.18), transparent 62%);
+            pointer-events: none;
         }
         .hero h1 {
-            font-family: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
-            font-size: 2.4rem;
+            font-family: "Baskerville", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+            font-size: 2.55rem;
             margin: 0;
+            color: var(--hero-text) !important;
+            letter-spacing: -0.03em;
         }
         .hero p {
             margin: 0.5rem 0 0;
             max-width: 60rem;
-            color: rgba(244, 241, 232, 0.88);
+            color: var(--hero-muted) !important;
+            line-height: 1.55;
+        }
+        .hero *,
+        .hero span,
+        .hero strong {
+            color: var(--hero-text) !important;
+        }
+        .hero p,
+        .hero p span {
+            color: var(--hero-muted) !important;
         }
         .run-shell {
             background: var(--card);
@@ -126,7 +345,7 @@ def _inject_styles(appearance_mode: str) -> None:
             background: var(--card);
             border: 1px solid var(--line);
             border-radius: 18px;
-            padding: 0.5rem 0.75rem;
+            padding: 0.65rem 0.85rem;
             box-shadow: 0 14px 32px rgba(20, 33, 61, 0.06);
         }
         div[data-testid="stDataFrame"] {
@@ -135,22 +354,124 @@ def _inject_styles(appearance_mode: str) -> None:
             overflow: hidden;
             box-shadow: 0 18px 40px rgba(20, 33, 61, 0.06);
         }
+        div[data-testid="stDataFrame"] [role="columnheader"],
+        div[data-testid="stDataFrame"] [role="gridcell"],
+        div[data-testid="stDataEditor"] [role="columnheader"],
+        div[data-testid="stDataEditor"] [role="gridcell"] {
+            border-right: 1px solid var(--line) !important;
+            border-bottom: 1px solid var(--line) !important;
+        }
+        div[data-testid="stDataFrame"] [role="columnheader"]:last-child,
+        div[data-testid="stDataFrame"] [role="gridcell"]:last-child,
+        div[data-testid="stDataEditor"] [role="columnheader"]:last-child,
+        div[data-testid="stDataEditor"] [role="gridcell"]:last-child {
+            border-right: none !important;
+        }
+        .stButton > button,
+        .stDownloadButton > button {
+            border-radius: 999px;
+            border: 1px solid var(--line);
+            background: var(--card);
+            color: var(--ink);
+            font-weight: 600;
+            box-shadow: 0 12px 28px rgba(20, 33, 61, 0.08);
+        }
+        .stButton > button[kind="primary"],
+        .stButton > button[data-testid="stBaseButton-primary"],
+        .stDownloadButton > button[kind="primary"],
+        .stDownloadButton > button[data-testid="stBaseButton-primary"] {
+            background: linear-gradient(135deg, var(--hero-start), var(--hero-end));
+            border-color: transparent;
+            color: var(--hero-text);
+            box-shadow: 0 16px 32px rgba(20, 33, 61, 0.18);
+        }
+        .stButton > button[kind="primary"]:hover,
+        .stButton > button[data-testid="stBaseButton-primary"]:hover {
+            filter: brightness(1.04);
+        }
+        .stTextInput input,
+        .stNumberInput input,
+        .stSelectbox [data-baseweb="select"] > div,
+        .stMultiSelect [data-baseweb="select"] > div,
+        .stTextArea textarea {
+            background: var(--card) !important;
+            border-color: var(--line) !important;
+            color: var(--ink) !important;
+            border-radius: 14px !important;
+        }
         .stTabs [data-baseweb="tab-list"] {
             gap: 0.75rem;
+            margin-bottom: 0.35rem;
         }
         .stTabs [data-baseweb="tab"] {
-            background: rgba(255, 250, 241, 0.72);
+            background: var(--tab);
             border-radius: 999px;
-            padding: 0.5rem 1rem;
+            padding: 0.55rem 1rem;
+            border: 1px solid var(--line);
+            font-weight: 600;
         }
+        .resource-header-label {
+            font-size: 0.74rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--muted);
+            margin-bottom: 0.25rem;
+        }
+        .resource-cell {
+            min-height: 2rem;
+            display: flex;
+            align-items: center;
+            color: var(--ink);
+            font-size: 0.94rem;
+            line-height: 1.35;
+            word-break: break-word;
+        }
+        .resource-cell.muted {
+            color: var(--muted);
+        }
+        .resource-table-divider {
+            border-top: 1px solid var(--line);
+            margin: 0.18rem 0 0.45rem;
+        }
+        .section-heading {
+            margin: 0.25rem 0 0.2rem;
+            font-size: 1.05rem;
+            font-weight: 700;
+            color: var(--ink);
+        }
+        .section-caption {
+            margin: 0 0 0.85rem;
+            color: var(--muted);
+            line-height: 1.45;
+        }
+        .detail-note {
+            color: var(--muted);
+            font-size: 0.88rem;
+        }
+        .app-footer {
+            margin-top: 1.5rem;
+            padding: 0.9rem 0 0.2rem;
+            text-align: center;
+            color: var(--muted);
+        }
+        __SYSTEM_THEME_BLOCK__
         </style>
         """
     style_block = (
-        style_block.replace("__PAPER__", paper)
-        .replace("__CARD__", card)
-        .replace("__INK__", ink)
-        .replace("__LINE__", line)
-        .replace("__APP_BACKGROUND__", app_background.strip())
+        style_block.replace("__PAPER__", theme["paper"])
+        .replace("__CARD__", theme["card"])
+        .replace("__INK__", theme["ink"])
+        .replace("__MUTED__", theme["muted"])
+        .replace("__LINE__", theme["line"])
+        .replace("__SIDEBAR__", theme["sidebar"])
+        .replace("__TAB__", theme["tab"])
+        .replace("__HERO_START__", theme["hero_start"])
+        .replace("__HERO_END__", theme["hero_end"])
+        .replace("__HERO_TEXT__", theme["hero_text"])
+        .replace("__HERO_MUTED__", theme["hero_muted"])
+        .replace("__APP_BACKGROUND__", theme["background"].strip())
+        .replace("__SYSTEM_THEME_BLOCK__", system_theme_block)
     )
     st.markdown(style_block, unsafe_allow_html=True)
 
@@ -193,18 +514,15 @@ def _set_query_state(
 
 
 def _schedule_refresh(interval_ms: int = 2500) -> None:
-    components.html(
-        f"""
-        <script>
-        window.parent.clearTimeout(window.parent.__ociExplorerRefresh);
-        window.parent.__ociExplorerRefresh = window.parent.setTimeout(
-            function () {{ window.parent.location.reload(); }},
-            {interval_ms}
-        );
-        </script>
-        """,
-        height=0,
-    )
+    @st.fragment(run_every=interval_ms / 1000)
+    def _refresh_fragment() -> None:
+        ctx = get_script_run_ctx(suppress_warning=True)
+        is_fragment_rerun = bool(ctx and ctx.fragment_ids_this_run)
+        st.caption(f"Auto-refreshing live collection every {interval_ms / 1000:.1f} seconds.")
+        if is_fragment_rerun:
+            st.rerun()
+
+    _refresh_fragment()
 
 
 def _json_ready(value: Any) -> Any:
@@ -230,10 +548,26 @@ def _json_ready(value: Any) -> Any:
 
 
 def _json_text(value: Any) -> str:
+    """Serialize arbitrary values into pretty-printed JSON text."""
     return json.dumps(_json_ready(value), indent=2, default=str)
 
 
+def _truncate_text(value: Any, limit: int = 64) -> str:
+    """Return a shortened display string for dense table-style layouts."""
+    text = str(value or "-")
+    if len(text) <= limit:
+        return text
+    return f"{text[: max(limit - 1, 1)]}..."
+
+
+def _resource_cell_markup(value: Any, *, limit: int = 64, muted: bool = False) -> str:
+    """Render a consistent HTML cell for the custom resource browser rows."""
+    classes = "resource-cell muted" if muted else "resource-cell"
+    return f"<div class='{classes}'>{html.escape(_truncate_text(value, limit))}</div>"
+
+
 def _show_login(credentials: dict[str, Any]) -> None:
+    """Render the login gate shown before the main explorer becomes available."""
     st.markdown(
         """
         <section class="hero">
@@ -265,7 +599,7 @@ def _show_login(credentials: dict[str, Any]) -> None:
                 value=st.session_state.get("login_username", credentials["username"]),
             )
             password = st.text_input("Password", type="password")
-            submitted = st.form_submit_button("Sign in", use_container_width=True, type="primary")
+            submitted = st.form_submit_button("Sign in", width="stretch", type="primary")
 
         if submitted:
             st.session_state["login_username"] = username
@@ -281,7 +615,99 @@ def _show_login(credentials: dict[str, Any]) -> None:
             st.error(st.session_state["auth_error"])
 
 
+def _contains_filter(series: pd.Series, query: str) -> pd.Series:
+    """Return a case-insensitive contains filter for a dataframe column."""
+    return series.astype(str).str.contains(query.strip().lower(), na=False, regex=False)
+
+
+def _env_int(name: str, default: int) -> int:
+    """Read an integer environment variable with a safe fallback."""
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _toggle_resource_sort(column_name: str) -> None:
+    """Toggle the active resource sort column and direction."""
+    current_column = st.session_state.get("resource_sort_column", "resource_type")
+    current_ascending = bool(st.session_state.get("resource_sort_ascending", True))
+    if current_column == column_name:
+        st.session_state["resource_sort_ascending"] = not current_ascending
+    else:
+        st.session_state["resource_sort_column"] = column_name
+        st.session_state["resource_sort_ascending"] = column_name not in {"time_created", "age"}
+    st.session_state["resource_page"] = 1
+
+
+def _sort_resource_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """Sort the resource browser using the current header-selected column."""
+    if frame.empty:
+        return frame
+
+    sort_column = st.session_state.get("resource_sort_column", "resource_type")
+    ascending = bool(st.session_state.get("resource_sort_ascending", True))
+    if sort_column not in frame.columns:
+        sort_column = "resource_type"
+
+    sortable = frame.copy()
+    if sort_column == "time_created":
+        sortable["_sort_key"] = pd.to_datetime(sortable["time_created"], errors="coerce", utc=True)
+    elif sort_column == "age":
+        sortable["_sort_key"] = pd.to_timedelta(sortable["age"].replace("", pd.NA), errors="coerce")
+    else:
+        sortable["_sort_key"] = sortable[sort_column].astype(str).str.lower()
+
+    sortable = sortable.sort_values(
+        by=["_sort_key", "resource_type", "name", "region", "compartment_name", "ocid"],
+        ascending=[ascending, True, True, True, True, True],
+        na_position="last",
+    )
+    return sortable.drop(columns=["_sort_key"]).reset_index(drop=True)
+
+
+def _resource_sort_label(label: str, column_name: str) -> str:
+    """Return a header label with a visual sort direction indicator."""
+    current_column = st.session_state.get("resource_sort_column", "resource_type")
+    current_ascending = bool(st.session_state.get("resource_sort_ascending", True))
+    if current_column != column_name:
+        return label
+    return f"{label} {'↑' if current_ascending else '↓'}"
+
+
+def _queue_resource_dialog(resource_payload: dict[str, Any], *, size: str | None = None) -> None:
+    """Queue a resource detail dialog to open on the current or next rerun."""
+    st.session_state["resource_dialog_payload"] = _json_ready(resource_payload)
+    st.session_state["resource_dialog_open"] = True
+    if size:
+        st.session_state["resource_dialog_size"] = size
+
+
+def _clear_resource_dialog() -> None:
+    """Close the queued resource dialog and clear the selected payload."""
+    st.session_state.pop("resource_dialog_payload", None)
+    st.session_state["resource_dialog_open"] = False
+    st.session_state["resource_dialog_size"] = "expanded"
+
+
+def _show_queued_resource_dialog() -> None:
+    """Open the queued resource dialog if one was requested during this run."""
+    if not st.session_state.get("resource_dialog_open"):
+        return
+
+    payload = st.session_state.get("resource_dialog_payload")
+    st.session_state["resource_dialog_open"] = False
+    if not payload:
+        return
+
+    if st.session_state.get("resource_dialog_size", "expanded") == "expanded":
+        _show_resource_dialog_expanded(payload)
+        return
+    _show_resource_dialog(payload)
+
+
 def _resource_export_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """Prepare a resource dataframe for file exports."""
     export_frame = frame.copy()
     if "_search_blob" in export_frame.columns:
         export_frame = export_frame.drop(columns="_search_blob")
@@ -290,7 +716,13 @@ def _resource_export_frame(frame: pd.DataFrame) -> pd.DataFrame:
     return export_frame
 
 
+def _excel_sheet_name(name: str) -> str:
+    """Return a workbook-safe sheet name."""
+    return (name or "Sheet")[:31]
+
+
 def _build_excel_bytes(frame: pd.DataFrame, sheet_name: str) -> tuple[bytes | None, str | None]:
+    """Build an Excel workbook for the provided dataframe."""
     try:
         import openpyxl  # noqa: F401
     except ImportError:
@@ -299,11 +731,73 @@ def _build_excel_bytes(frame: pd.DataFrame, sheet_name: str) -> tuple[bytes | No
     export_frame = _resource_export_frame(frame)
     buffer = BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        export_frame.to_excel(writer, index=False, sheet_name=sheet_name[:31] or "Resources")
+        export_frame.to_excel(writer, index=False, sheet_name=_excel_sheet_name(sheet_name))
+    return buffer.getvalue(), None
+
+
+def _operation_export_frame(log_frame: pd.DataFrame) -> pd.DataFrame:
+    """Prepare the activity log dataframe for export."""
+    export_frame = log_frame.copy()
+    if "_search_blob" in export_frame.columns:
+        export_frame = export_frame.drop(columns="_search_blob")
+    for column in ("request", "response_headers"):
+        if column in export_frame.columns:
+            export_frame[column] = export_frame[column].apply(lambda value: _json_text(value) if value else "")
+    return export_frame
+
+
+@st.cache_data(show_spinner=False)
+def _build_report_excel_bytes(report: dict[str, Any]) -> tuple[bytes | None, str | None]:
+    """Build a multi-sheet Excel export for the current report."""
+    try:
+        import openpyxl  # noqa: F401
+    except ImportError:
+        return None, "Install `openpyxl` to enable Excel export."
+
+    resource_frame = _resource_export_frame(_resource_frame(report))
+    operation_frame = _operation_export_frame(_operation_frame(report.get("operation_logs", [])))
+    compartments_frame = pd.DataFrame(_json_ready(report.get("compartments", [])))
+    regions_frame = pd.DataFrame(_json_ready(report.get("regions", [])))
+    errors_frame = pd.DataFrame(_json_ready(report.get("errors", [])))
+
+    summary_rows = [
+        {"field": "tenancy_name", "value": (report.get("tenancy") or {}).get("name", "Unknown")},
+        {"field": "generated_at", "value": report.get("generated_at")},
+        {"field": "profile_name", "value": (report.get("config") or {}).get("profile_name")},
+        {"field": "config_path", "value": (report.get("config") or {}).get("config_path")},
+        {"field": "resource_count", "value": (report.get("summary") or {}).get("resource_count", 0)},
+        {"field": "region_count", "value": len(report.get("regions", []))},
+        {"field": "compartment_count", "value": len(report.get("compartments", []))},
+        {"field": "error_count", "value": len(report.get("errors", []))},
+        {"field": "operation_log_count", "value": len(report.get("operation_logs", []))},
+        {"field": "collection_mode", "value": (report.get("collection_options") or {}).get("collection_mode")},
+        {"field": "parallelism", "value": (report.get("collection_options") or {}).get("parallelism")},
+        {
+            "field": "deep_service_parallelism",
+            "value": (report.get("collection_options") or {}).get("deep_service_parallelism"),
+        },
+    ]
+    summary_frame = pd.DataFrame(summary_rows)
+
+    workbook_sheets = [
+        ("Summary", summary_frame),
+        ("Resources", resource_frame),
+        ("Compartments", compartments_frame),
+        ("Regions", regions_frame),
+        ("Errors", errors_frame),
+        ("Activity", operation_frame),
+    ]
+
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        for sheet_name, frame in workbook_sheets:
+            export_frame = frame if not frame.empty else pd.DataFrame([{"message": f"No {sheet_name.lower()} available"}])
+            export_frame.to_excel(writer, index=False, sheet_name=_excel_sheet_name(sheet_name))
     return buffer.getvalue(), None
 
 
 def _build_report_pdf_bytes(report: dict[str, Any], frame: pd.DataFrame, title: str) -> tuple[bytes | None, str | None]:
+    """Build a compact PDF summary of the current resource report."""
     try:
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import letter
@@ -327,12 +821,13 @@ def _build_report_pdf_bytes(report: dict[str, Any], frame: pd.DataFrame, title: 
     elements.append(Paragraph(f"Generated: {report.get('generated_at') or 'In progress'}", styles["Normal"]))
     elements.append(Paragraph(f"Profile: {(report.get('config') or {}).get('profile_name', 'Unknown')}", styles["Normal"]))
     elements.append(Paragraph(f"Parallelism: {collection_options.get('parallelism', '-')}", styles["Normal"]))
+    elements.append(Paragraph(f"Deep service workers: {collection_options.get('deep_service_parallelism', '-')}", styles["Normal"]))
     elements.append(Paragraph(f"Mode: {collection_options.get('collection_mode', '-')}", styles["Normal"]))
     elements.append(Paragraph(f"Resources in export: {len(export_frame.index)}", styles["Normal"]))
     elements.append(Paragraph(f"Total resources in report: {summary.get('resource_count', 0)}", styles["Normal"]))
     elements.append(Spacer(1, 12))
 
-    preview_columns = ["service", "resource_type", "name", "region", "compartment_name", "state"]
+    preview_columns = ["service", "resource_type", "name", "region", "compartment_name", "state", "age"]
     available_columns = [column for column in preview_columns if column in export_frame.columns]
     preview = export_frame[available_columns].head(40)
     table_rows = [available_columns] + preview.astype(str).values.tolist() if available_columns else [["No resource rows available"]]
@@ -356,7 +851,9 @@ def _build_report_pdf_bytes(report: dict[str, Any], frame: pd.DataFrame, title: 
     return buffer.getvalue(), None
 
 
+@st.cache_data(show_spinner=False)
 def _build_resource_detail_pdf_bytes(resource: dict[str, Any], title: str) -> tuple[bytes | None, str | None]:
+    """Build a PDF document for a single resource detail view."""
     try:
         from reportlab.lib.styles import getSampleStyleSheet
         from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
@@ -377,6 +874,7 @@ def _build_resource_detail_pdf_bytes(resource: dict[str, Any], title: str) -> tu
         "compartment_name",
         "state",
         "time_created",
+        "age",
         "ocid",
     ):
         value = normalized.get(key)
@@ -395,6 +893,7 @@ def _build_resource_detail_pdf_bytes(resource: dict[str, Any], title: str) -> tu
 
 
 def _resource_frame(report: dict[str, Any]) -> pd.DataFrame:
+    """Normalize report resources into a searchable dataframe."""
     resources = report.get("resources", [])
     frame = pd.DataFrame(resources, columns=RESOURCE_COLUMNS)
     if frame.empty:
@@ -402,9 +901,11 @@ def _resource_frame(report: dict[str, Any]) -> pd.DataFrame:
         return frame
 
     frame["state"] = frame["state"].fillna("Unknown")
+    frame = frame[~frame["state"].astype(str).str.strip().str.upper().isin(HIDDEN_RESOURCE_STATES)].reset_index(drop=True)
     frame["time_created"] = frame["time_created"].fillna("")
+    frame["age"] = frame.apply(lambda row: _resource_age_label(row.get("state"), row.get("time_created")), axis=1)
     frame["_search_blob"] = (
-        frame[["service", "resource_type", "region", "compartment_name", "name", "ocid", "state"]]
+        frame[["service", "resource_type", "region", "compartment_name", "name", "ocid", "state", "age"]]
         .astype(str)
         .agg(" ".join, axis=1)
         .str.lower()
@@ -455,9 +956,47 @@ def _filter_resource_frame(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _parse_time(timestamp: str | None) -> datetime | None:
+    """Parse an ISO timestamp into a timezone-aware datetime when possible."""
     if not timestamp:
         return None
-    return datetime.fromisoformat(timestamp)
+    normalized = timestamp.replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(normalized)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _is_active_resource_state(state: str | None) -> bool:
+    """Return whether a resource state should surface an aging value."""
+    normalized = (state or "").strip().upper().replace(" ", "_")
+    return normalized in ACTIVE_RESOURCE_STATES
+
+
+def _format_resource_age(timestamp: str | None) -> str:
+    """Convert a creation timestamp into a compact age string."""
+    created_at = _parse_time(timestamp)
+    if created_at is None:
+        return ""
+
+    age_seconds = max(int((datetime.now(timezone.utc) - created_at.astimezone(timezone.utc)).total_seconds()), 0)
+    days, remainder = divmod(age_seconds, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes, _ = divmod(remainder, 60)
+
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m"
+    return "<1m"
+
+
+def _resource_age_label(state: str | None, timestamp: str | None) -> str:
+    """Return an aging label only for resources that appear active."""
+    if not _is_active_resource_state(state):
+        return ""
+    return _format_resource_age(timestamp)
 
 
 def _format_elapsed(started_at: str | None, finished_at: str | None) -> str:
@@ -480,7 +1019,8 @@ def _format_snapshot_label(metadata: dict[str, Any]) -> str:
     saved_display = saved_at.replace("T", " ")[:19] if saved_at else "Unknown"
     return (
         f"{saved_display} | {metadata['tenancy_name']} | "
-        f"{metadata['resource_count']} resources | {metadata['collection_mode']} | p={metadata['parallelism']}"
+        f"{metadata['resource_count']} resources | {metadata['collection_mode']} | "
+        f"r={metadata['parallelism']} | d={metadata.get('deep_service_parallelism', 1)}"
     )
 
 
@@ -494,6 +1034,7 @@ def _load_snapshot_report(snapshot_id: str | None) -> tuple[dict[str, Any] | Non
 def _show_run_status(job: dict[str, Any] | None, report_mode: str, report: dict[str, Any] | None) -> None:
     if job is None:
         snapshot_parallelism = (report or {}).get("collection_options", {}).get("parallelism", "-")
+        snapshot_deep_parallelism = (report or {}).get("collection_options", {}).get("deep_service_parallelism", "-")
         snapshot_mode = (report or {}).get("collection_options", {}).get("collection_mode", "-")
         st.markdown(
             f"""
@@ -501,6 +1042,7 @@ def _show_run_status(job: dict[str, Any] | None, report_mode: str, report: dict[
                 <strong>No active refresh.</strong><br/>
                 <strong>Displayed data:</strong> {report_mode}<br/>
                 <strong>Snapshot parallelism:</strong> {snapshot_parallelism}<br/>
+                <strong>Deep service workers:</strong> {snapshot_deep_parallelism}<br/>
                 <strong>Collection mode:</strong> {snapshot_mode}
             </section>
             """,
@@ -530,18 +1072,19 @@ def _show_run_status(job: dict[str, Any] | None, report_mode: str, report: dict[
         unsafe_allow_html=True,
     )
 
-    metrics = st.columns(7)
+    metrics = st.columns(8)
     metrics[0].metric("Elapsed", _format_elapsed(job.get("started_at"), job.get("finished_at")))
     metrics[1].metric("Parallelism", str(job.get("parallelism", 1)))
-    metrics[2].metric("Mode", str(job.get("collection_mode", "search")))
-    metrics[3].metric(
+    metrics[2].metric("Deep workers", str(job.get("deep_service_parallelism", 1)))
+    metrics[3].metric("Mode", str(job.get("collection_mode", "search")))
+    metrics[4].metric(
         "SDK operations",
         f"{completed:,}",
         delta=(f"of {estimated_total:,}" if estimated_total else None),
     )
-    metrics[4].metric("Regions", f"{job.get('regions_completed', 0)}/{job.get('regions_total', 0)}")
-    metrics[5].metric("Resources", f"{job.get('resource_count', 0):,}")
-    metrics[6].metric("Live errors", f"{len(job.get('live_errors', [])):,}")
+    metrics[5].metric("Regions", f"{job.get('regions_completed', 0)}/{job.get('regions_total', 0)}")
+    metrics[6].metric("Resources", f"{job.get('resource_count', 0):,}")
+    metrics[7].metric("Live errors", f"{len(job.get('live_errors', [])):,}")
 
     if estimated_total:
         st.progress(progress, text=f"Estimated operation progress: {completed}/{estimated_total}")
@@ -556,20 +1099,22 @@ def _show_run_status(job: dict[str, Any] | None, report_mode: str, report: dict[
 
 def _show_overview(report: dict[str, Any], filtered: pd.DataFrame, all_resources: pd.DataFrame) -> None:
     summary = report.get("summary", {})
-    total_resources = summary.get("resource_count", 0)
+    total_resources = len(all_resources.index)
     filtered_resources = len(filtered.index)
     total_regions = len(report.get("regions", []))
     total_compartments = len(report.get("compartments", []))
     parallelism = report.get("collection_options", {}).get("parallelism", "-")
+    deep_service_parallelism = report.get("collection_options", {}).get("deep_service_parallelism", "-")
     collection_mode = report.get("collection_options", {}).get("collection_mode", "-")
 
-    metrics = st.columns(6)
+    metrics = st.columns(7)
     metrics[0].metric("Visible resources", f"{filtered_resources:,}", delta=f"of {total_resources:,}")
     metrics[1].metric("Regions", total_regions)
     metrics[2].metric("Compartments", total_compartments)
     metrics[3].metric("Collection errors", len(report.get("errors", [])))
     metrics[4].metric("Parallelism", str(parallelism))
-    metrics[5].metric("Mode", str(collection_mode))
+    metrics[5].metric("Deep workers", str(deep_service_parallelism))
+    metrics[6].metric("Mode", str(collection_mode))
 
     chart_left, chart_right = st.columns(2)
     with chart_left:
@@ -592,89 +1137,42 @@ def _show_overview(report: dict[str, Any], filtered: pd.DataFrame, all_resources
     if not service_counts.empty:
         st.dataframe(
             service_counts.rename_axis("service").reset_index(name="count"),
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
     else:
         st.info("No service data is available in this report.")
 
-
-def _show_resources(filtered: pd.DataFrame) -> None:
+def _show_resources(filtered: pd.DataFrame, all_resources: pd.DataFrame) -> None:
+    """Render the resource browser with exports, active aging, and modal detail views."""
     if filtered.empty:
         st.info("No resources found for the current search and filters.")
         return
 
-    display_frame = filtered[
-        ["service", "resource_type", "name", "compartment_name", "region", "state", "time_created", "ocid"]
-    ].sort_values(by=["resource_type", "name", "region", "compartment_name"])
-    st.dataframe(display_frame, use_container_width=True, hide_index=True)
-
-    options = filtered.sort_values(by=["resource_type", "name", "region"])["ocid"].tolist()
-    selected_ocid = st.selectbox(
-        "Inspect resource details",
-        options=options,
-        format_func=lambda ocid: _format_resource_label(filtered, ocid),
+    browser_frame = (
+        filtered.sort_values(by=["resource_type", "name", "region", "compartment_name"])
+        .drop(columns=["_search_blob"], errors="ignore")
+        .reset_index(drop=True)
     )
-    selected_resource = filtered.loc[filtered["ocid"] == selected_ocid].iloc[0].to_dict()
-    selected_resource.pop("_search_blob", None)
-    st.json(_json_ready(selected_resource))
+    display_frame = browser_frame[
+        ["service", "resource_type", "name", "compartment_name", "region", "state", "age", "time_created", "ocid"]
+    ].copy()
 
-    detail_frame = pd.DataFrame([selected_resource])
-    detail_left, detail_middle, detail_right = st.columns(3)
-    with detail_left:
-        st.download_button(
-            "Download selected JSON",
-            data=_json_text(selected_resource),
-            file_name="oci-selected-resource.json",
-            mime="application/json",
-        )
-    with detail_middle:
-        detail_excel_bytes, detail_excel_error = _build_excel_bytes(detail_frame, "Selected Resource")
-        if detail_excel_bytes is not None:
-            st.download_button(
-                "Download selected Excel",
-                data=detail_excel_bytes,
-                file_name="oci-selected-resource.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            )
-        else:
-            st.caption(detail_excel_error)
-    with detail_right:
-        detail_pdf_bytes, detail_pdf_error = _build_resource_detail_pdf_bytes(
-            selected_resource,
-            "OCI Selected Resource Detail",
-        )
-        if detail_pdf_bytes is not None:
-            st.download_button(
-                "Download selected PDF",
-                data=detail_pdf_bytes,
-                file_name="oci-selected-resource.pdf",
-                mime="application/pdf",
-            )
-        else:
-            st.caption(detail_pdf_error)
-
-    filtered_payload = filtered.drop(columns="_search_blob").to_dict(orient="records")
-    export_left, export_middle, export_right = st.columns(3)
-    with export_left:
-        st.download_button(
-            "Download filtered JSON",
-            data=_json_text(filtered_payload),
-            file_name="oci-tenancy-filtered-report.json",
-            mime="application/json",
-        )
-    with export_middle:
-        excel_bytes, excel_error = _build_excel_bytes(filtered, "Filtered Resources")
-        if excel_bytes is not None:
+    toolbar = st.columns([1.4, 1, 1, 1])
+    toolbar[0].caption(f"Showing {len(filtered.index):,} filtered resources from {len(all_resources.index):,} total.")
+    with toolbar[1]:
+        filtered_excel_bytes, filtered_excel_error = _build_excel_bytes(filtered, "Filtered Resources")
+        if filtered_excel_bytes is not None:
             st.download_button(
                 "Download filtered Excel",
-                data=excel_bytes,
+                data=filtered_excel_bytes,
                 file_name="oci-tenancy-filtered-report.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                width="stretch",
             )
         else:
-            st.caption(excel_error)
-    with export_right:
+            st.caption(filtered_excel_error)
+    with toolbar[2]:
         pdf_report = {
             "tenancy": {"name": "Filtered export"},
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -682,24 +1180,246 @@ def _show_resources(filtered: pd.DataFrame) -> None:
             "summary": {"resource_count": len(filtered.index)},
             "collection_options": {},
         }
-        pdf_bytes, pdf_error = _build_report_pdf_bytes(pdf_report, filtered, "OCI Filtered Resource Export")
-        if pdf_bytes is not None:
+        filtered_pdf_bytes, filtered_pdf_error = _build_report_pdf_bytes(pdf_report, filtered, "OCI Filtered Resource Export")
+        if filtered_pdf_bytes is not None:
             st.download_button(
                 "Download filtered PDF",
-                data=pdf_bytes,
+                data=filtered_pdf_bytes,
                 file_name="oci-tenancy-filtered-report.pdf",
                 mime="application/pdf",
+                width="stretch",
             )
         else:
-            st.caption(pdf_error)
+            st.caption(filtered_pdf_error)
+    with toolbar[3]:
+        all_excel_bytes, all_excel_error = _build_excel_bytes(all_resources, "All Resources")
+        if all_excel_bytes is not None:
+            st.download_button(
+                "Download all Excel",
+                data=all_excel_bytes,
+                file_name="oci-tenancy-all-resources.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                width="stretch",
+            )
+        else:
+            st.caption(all_excel_error)
+
+    browser_frame = _sort_resource_frame(browser_frame)
+
+    browser_controls = st.columns([1, 1, 2])
+    with browser_controls[0]:
+        page_size = st.selectbox("Rows per page", options=[10, 20, 50], index=1, key="resource_page_size")
+    total_pages = max(1, math.ceil(len(browser_frame.index) / page_size))
+    current_page = min(int(st.session_state.get("resource_page", 1)), total_pages)
+    with browser_controls[1]:
+        current_page = st.number_input("Page", min_value=1, max_value=total_pages, value=current_page, step=1)
+    st.session_state["resource_page"] = int(current_page)
+    browser_controls[2].markdown(
+        """
+        <div class="section-heading">Resource browser</div>
+        <div class="section-caption">
+            Use the eye action in each row to open a full popup with overview, JSON, and per-resource exports.
+            Click a column header to sort. Aging is shown only for resources whose lifecycle state appears active.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    page_start = (int(current_page) - 1) * page_size
+    page_end = min(page_start + page_size, len(browser_frame.index))
+    page_frame = browser_frame.iloc[page_start:page_end].reset_index(drop=True)
+    st.caption(f"Rows {page_start + 1}-{page_end} of {len(browser_frame.index):,}")
+
+    with st.container(border=True):
+        header_cols = st.columns([0.42, 0.95, 1.15, 1.45, 1.35, 0.85, 0.8, 0.8, 1.0, 1.75], gap="small")
+        header_cols[0].markdown("<div class='resource-header-label'>View</div>", unsafe_allow_html=True)
+        sortable_headers = [
+            ("service", "Service"),
+            ("resource_type", "Type"),
+            ("name", "Name"),
+            ("compartment_name", "Compartment"),
+            ("region", "Region"),
+            ("state", "State"),
+            ("age", "Age"),
+            ("time_created", "Created"),
+            ("ocid", "OCID"),
+        ]
+        for index, (column_name, label) in enumerate(sortable_headers, start=1):
+            if header_cols[index].button(
+                _resource_sort_label(label, column_name),
+                key=f"resource_sort_{column_name}",
+                width="stretch",
+                type="secondary",
+            ):
+                _toggle_resource_sort(column_name)
+                st.rerun()
+        st.markdown("<div class='resource-table-divider'></div>", unsafe_allow_html=True)
+
+        for row_index, resource_row in page_frame.iterrows():
+            resource_payload = resource_row.to_dict()
+            row_cols = st.columns([0.42, 0.95, 1.15, 1.45, 1.35, 0.85, 0.8, 0.8, 1.0, 1.75], gap="small")
+            with row_cols[0]:
+                if st.button(
+                    "",
+                    icon=":material/visibility:",
+                    key=f"resource_view_{current_page}_{page_size}_{row_index}_{resource_payload.get('ocid', 'resource')}",
+                    help="Open resource details",
+                    width="content",
+                    type="secondary",
+                ):
+                    _queue_resource_dialog(resource_payload, size="expanded")
+            row_cols[1].markdown(_resource_cell_markup(resource_payload.get("service"), limit=16), unsafe_allow_html=True)
+            row_cols[2].markdown(_resource_cell_markup(resource_payload.get("resource_type"), limit=24), unsafe_allow_html=True)
+            row_cols[3].markdown(_resource_cell_markup(resource_payload.get("name"), limit=28), unsafe_allow_html=True)
+            row_cols[4].markdown(
+                _resource_cell_markup(resource_payload.get("compartment_name"), limit=24),
+                unsafe_allow_html=True,
+            )
+            row_cols[5].markdown(_resource_cell_markup(resource_payload.get("region"), limit=14), unsafe_allow_html=True)
+            row_cols[6].markdown(_resource_cell_markup(resource_payload.get("state"), limit=14), unsafe_allow_html=True)
+            row_cols[7].markdown(
+                _resource_cell_markup(resource_payload.get("age"), limit=10, muted=not bool(resource_payload.get("age"))),
+                unsafe_allow_html=True,
+            )
+            row_cols[8].markdown(_resource_cell_markup(resource_payload.get("time_created"), limit=19), unsafe_allow_html=True)
+            row_cols[9].markdown(_resource_cell_markup(resource_payload.get("ocid"), limit=40), unsafe_allow_html=True)
+            st.markdown("<div class='resource-table-divider'></div>", unsafe_allow_html=True)
+
+    _show_queued_resource_dialog()
 
 
-def _format_resource_label(filtered: pd.DataFrame, ocid: str) -> str:
-    row = filtered.loc[filtered["ocid"] == ocid].iloc[0]
-    return f"{row['resource_type']} | {row['name']} | {row['region']} | {row['compartment_name']}"
+def _render_resource_dialog(resource_payload: dict[str, Any], *, expanded: bool) -> None:
+    """Render the content shared by the compact and expanded resource dialogs."""
+    normalized = _json_ready(resource_payload)
+    resource_json = _json_text(normalized)
+    resource_frame = pd.DataFrame([normalized])
+    detail_title = str(normalized.get("name") or "Unnamed resource")
+
+    header_cols = st.columns([2.6, 0.95, 0.95, 0.8])
+    with header_cols[0]:
+        st.markdown(f"### {html.escape(detail_title)}")
+        st.markdown(
+            "<div class='detail-note'>Overview, raw JSON, and per-resource downloads are available from this dialog.</div>",
+            unsafe_allow_html=True,
+        )
+    with header_cols[1]:
+        toggle_label = "Minimize" if expanded else "Maximize"
+        toggle_icon = ":material/close_fullscreen:" if expanded else ":material/open_in_full:"
+        if st.button(toggle_label, icon=toggle_icon, key=f"resource_dialog_toggle_{normalized.get('ocid', 'resource')}"):
+            _queue_resource_dialog(normalized, size="compact" if expanded else "expanded")
+            st.rerun()
+    with header_cols[2]:
+        st.download_button(
+            "Download JSON",
+            data=resource_json,
+            file_name="oci-selected-resource.json",
+            mime="application/json",
+            key=f"dialog_json_header_{normalized.get('ocid', 'resource')}",
+            width="stretch",
+        )
+    with header_cols[3]:
+        if st.button("Close", icon=":material/close:", key=f"resource_dialog_close_{normalized.get('ocid', 'resource')}"):
+            _clear_resource_dialog()
+            st.rerun()
+
+    summary_cols = st.columns(4)
+    summary_cols[0].metric("Type", str(normalized.get("resource_type") or "Unknown"))
+    summary_cols[1].metric("State", str(normalized.get("state") or "Unknown"))
+    summary_cols[2].metric("Region", str(normalized.get("region") or "Unknown"))
+    summary_cols[3].metric("Age", str(normalized.get("age") or "-"))
+
+    overview_tab, json_tab = st.tabs(["Overview", "JSON"])
+    with overview_tab:
+        meta_rows = pd.DataFrame(
+            [
+                {"field": "Service", "value": normalized.get("service") or "Unknown"},
+                {"field": "Compartment", "value": normalized.get("compartment_name") or "Unknown"},
+                {"field": "Created", "value": normalized.get("time_created") or "-"},
+                {"field": "OCID", "value": normalized.get("ocid") or "Unknown"},
+            ]
+        )
+        if expanded:
+            meta_cols = st.columns([1.1, 1.6])
+            with meta_cols[0]:
+                st.dataframe(meta_rows, width="stretch", hide_index=True)
+            details_payload = normalized.get("details") or {}
+            with meta_cols[1]:
+                if details_payload:
+                    detail_rows = [
+                        {
+                            "field": key,
+                            "value": _json_text(value) if isinstance(value, (dict, list, tuple)) else value,
+                        }
+                        for key, value in details_payload.items()
+                    ]
+                    st.caption("Additional details")
+                    st.dataframe(pd.DataFrame(detail_rows), width="stretch", hide_index=True)
+                else:
+                    st.info("No additional details are available for this resource.")
+        else:
+            st.dataframe(meta_rows, width="stretch", hide_index=True)
+
+            details_payload = normalized.get("details") or {}
+            if details_payload:
+                detail_rows = [
+                    {
+                        "field": key,
+                        "value": _json_text(value) if isinstance(value, (dict, list, tuple)) else value,
+                    }
+                    for key, value in details_payload.items()
+                ]
+                st.caption("Additional details")
+                st.dataframe(pd.DataFrame(detail_rows), width="stretch", hide_index=True)
+    with json_tab:
+        st.code(resource_json, language="json")
+        st.caption("Use the copy action in the code block toolbar for the raw JSON payload.")
+
+    action_cols = st.columns(3)
+    detail_excel_bytes, detail_excel_error = _build_excel_bytes(resource_frame, "Selected Resource")
+    detail_pdf_bytes, detail_pdf_error = _build_resource_detail_pdf_bytes(normalized, "OCI Selected Resource Detail")
+
+    with action_cols[0]:
+        if detail_excel_bytes is not None:
+            st.download_button(
+                "Download Excel",
+                data=detail_excel_bytes,
+                file_name="oci-selected-resource.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key=f"dialog_excel_{normalized.get('ocid', 'resource')}",
+                width="stretch",
+            )
+        else:
+            st.caption(detail_excel_error)
+    with action_cols[1]:
+        if detail_pdf_bytes is not None:
+            st.download_button(
+                "Download PDF",
+                data=detail_pdf_bytes,
+                file_name="oci-selected-resource.pdf",
+                mime="application/pdf",
+                key=f"dialog_pdf_{normalized.get('ocid', 'resource')}",
+                width="stretch",
+            )
+        else:
+            st.caption(detail_pdf_error)
+    with action_cols[2]:
+        st.caption("Use Maximize for a wider detail view.")
+
+
+@st.dialog("Resource details")
+def _show_resource_dialog(resource_payload: dict[str, Any]) -> None:
+    """Render the compact resource detail dialog."""
+    _render_resource_dialog(resource_payload, expanded=False)
+
+
+@st.dialog("Resource details", width="large")
+def _show_resource_dialog_expanded(resource_payload: dict[str, Any]) -> None:
+    """Render the expanded resource detail dialog."""
+    _render_resource_dialog(resource_payload, expanded=True)
 
 
 def _show_activity(logs: list[dict[str, Any]]) -> None:
+    """Render searchable SDK activity logs together with inspection and exports."""
     log_frame = _operation_frame(logs)
     if log_frame.empty:
         st.info("No SDK activity has been recorded yet.")
@@ -747,7 +1467,7 @@ def _show_activity(logs: list[dict[str, Any]]) -> None:
                 "response_size_hint_bytes",
             ]
         ],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -776,20 +1496,42 @@ def _show_activity(logs: list[dict[str, Any]]) -> None:
     st.caption("Operation detail")
     st.json(_json_ready(record))
 
-    st.download_button(
-        "Download activity log JSON",
-        data=_json_text(logs),
-        file_name="oci-tenancy-activity-log.json",
-        mime="application/json",
-    )
+    export_left, export_right = st.columns(2)
+    with export_left:
+        st.download_button(
+            "Download activity log JSON",
+            data=_json_text(logs),
+            file_name="oci-tenancy-activity-log.json",
+            mime="application/json",
+        )
+    with export_right:
+        excel_bytes, excel_error = _build_excel_bytes(filtered, "Activity Log")
+        if excel_bytes is not None:
+            st.download_button(
+                "Download activity log Excel",
+                data=excel_bytes,
+                file_name="oci-tenancy-activity-log.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        else:
+            st.caption(excel_error)
 
 
 def _show_errors(report: dict[str, Any] | None, job: dict[str, Any] | None) -> None:
-    errors = []
+    """Render collection errors and fatal background job failures with detail."""
+    errors: list[dict[str, Any]] = []
     if report:
         errors = report.get("errors", [])
     if not errors and job:
         errors = job.get("live_errors", [])
+
+    if job and job.get("status") == "failed":
+        st.error("The background collection job failed.")
+        if job.get("error_message"):
+            st.code(job["error_message"], language="text")
+        if job.get("error_details"):
+            with st.expander("Job failure details", expanded=True):
+                st.json(_json_ready(job["error_details"]))
 
     if not errors:
         st.success("No collection errors were reported.")
@@ -799,10 +1541,30 @@ def _show_errors(report: dict[str, Any] | None, job: dict[str, Any] | None) -> N
     st.warning(
         "Some OCI APIs returned errors while collecting the inventory. The report remains usable, but it may be incomplete."
     )
-    st.dataframe(error_frame, use_container_width=True, hide_index=True)
+    summary_columns = [
+        column
+        for column in ["service", "phase", "operation", "region", "compartment", "error_type", "status", "code", "message"]
+        if column in error_frame.columns
+    ]
+    if summary_columns:
+        st.dataframe(error_frame[summary_columns], width="stretch", hide_index=True)
+    else:
+        st.dataframe(error_frame, width="stretch", hide_index=True)
+
+    detail_index = st.selectbox(
+        "Inspect error detail",
+        options=list(range(len(errors))),
+        format_func=lambda idx: (
+            f"{errors[idx].get('service', 'Unknown')} | "
+            f"{errors[idx].get('region', 'Unknown')} | "
+            f"{errors[idx].get('message', 'No message')[:120]}"
+        ),
+    )
+    st.json(_json_ready(errors[detail_index]))
 
 
 def _show_raw(report: dict[str, Any] | None, job: dict[str, Any] | None, snapshot_wrapper: dict[str, Any] | None) -> None:
+    """Show raw report payloads and top-level report export actions."""
     if snapshot_wrapper:
         st.caption("Saved collection metadata")
         st.json(_json_ready({key: value for key, value in snapshot_wrapper.items() if key != "report"}))
@@ -818,10 +1580,10 @@ def _show_raw(report: dict[str, Any] | None, job: dict[str, Any] | None, snapsho
                 mime="application/json",
             )
         with export_middle:
-            excel_bytes, excel_error = _build_excel_bytes(report_frame, "Displayed Report")
+            excel_bytes, excel_error = _build_report_excel_bytes(report)
             if excel_bytes is not None:
                 st.download_button(
-                    "Download displayed Excel",
+                    "Download full report Excel",
                     data=excel_bytes,
                     file_name="oci-tenancy-report.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -847,25 +1609,37 @@ def _show_raw(report: dict[str, Any] | None, job: dict[str, Any] | None, snapsho
 
 
 def main() -> None:
-    st.session_state.setdefault("appearance_mode", "light")
+    """Entry point for the Streamlit application."""
+    st.session_state.setdefault("theme_name", "dune-light")
     st.session_state.setdefault("config_path", DEFAULT_OCI_CONFIG_PATH)
     st.session_state.setdefault("profile_name", DEFAULT_OCI_PROFILE)
-    st.session_state.setdefault("parallelism", DEFAULT_PARALLELISM)
+    st.session_state.setdefault("parallelism", _env_int("OCI_EXPLORER_REGION_PARALLELISM", DEFAULT_PARALLELISM))
+    st.session_state.setdefault(
+        "deep_service_parallelism",
+        _env_int("OCI_EXPLORER_DEEP_SERVICE_PARALLELISM", DEFAULT_DEEP_SERVICE_PARALLELISM),
+    )
     st.session_state.setdefault("collection_mode", DEFAULT_COLLECTION_MODE)
     st.session_state.setdefault("authenticated", False)
+    st.session_state.setdefault("resource_dialog_size", "expanded")
+    st.session_state.setdefault("resource_sort_column", "resource_type")
+    st.session_state.setdefault("resource_sort_ascending", True)
 
-    _inject_styles(st.session_state["appearance_mode"])
+    _inject_styles(st.session_state["theme_name"])
     credentials = get_basic_auth_credentials()
     auth_session = _query_param_value("auth_session")
+    ctx = get_script_run_ctx(suppress_warning=True)
+    session_id = ctx.session_id if ctx else None
     authenticated_user = verify_auth_session(auth_session, credentials)
     if authenticated_user:
         st.session_state["authenticated"] = True
         st.session_state["authenticated_user"] = authenticated_user
+        touch_session(session_id, authenticated_user)
     elif st.session_state.get("authenticated_user") != credentials["username"]:
         st.session_state["authenticated"] = False
         st.session_state["authenticated_user"] = None
 
     if not st.session_state["authenticated"]:
+        remove_session(session_id)
         if auth_session:
             _set_query_state(
                 active_job_id=_query_param_value("active_job_id"),
@@ -910,9 +1684,17 @@ def main() -> None:
         selected_source = "snapshot"
 
     with st.sidebar:
+        theme_name = st.selectbox(
+            "Theme",
+            options=list(THEMES.keys()),
+            index=list(THEMES.keys()).index(st.session_state["theme_name"]),
+            format_func=lambda key: THEMES[key]["label"],
+        )
         st.subheader("Session")
         st.caption(f"Signed in as `{html.escape(st.session_state['authenticated_user'])}`")
-        if st.button("Sign out", use_container_width=True):
+        st.metric("Active users", f"{active_user_count():,}")
+        if st.button("Sign out", width="stretch"):
+            remove_session(session_id)
             st.session_state["authenticated"] = False
             st.session_state["authenticated_user"] = None
             st.session_state.pop("auth_error", None)
@@ -924,12 +1706,6 @@ def main() -> None:
             )
             st.rerun()
 
-        appearance_mode = st.radio(
-            "Appearance",
-            ["light", "dark"],
-            index=0 if st.session_state["appearance_mode"] == "light" else 1,
-            horizontal=True,
-        )
         st.subheader("OCI connection")
         config_path = st.text_input("Config file", value=st.session_state["config_path"])
         profile_name = st.text_input("Profile", value=st.session_state["profile_name"])
@@ -940,6 +1716,14 @@ def main() -> None:
             step=1,
             value=int(st.session_state["parallelism"]),
             help="Maximum number of OCI regions to collect in parallel.",
+        )
+        deep_service_parallelism = st.number_input(
+            "Deep service workers",
+            min_value=1,
+            max_value=8,
+            step=1,
+            value=int(st.session_state["deep_service_parallelism"]),
+            help="In deep mode, run service-specific collectors in parallel within each region.",
         )
         collection_mode_label = st.radio(
             "Collection mode",
@@ -982,20 +1766,21 @@ def main() -> None:
 
         start_refresh = st.button(
             "Create new collection",
-            use_container_width=True,
+            width="stretch",
             type="primary",
             disabled=active_running,
         )
         if active_running:
             st.info("A background collection is already running. The page will poll automatically.")
 
-    if appearance_mode != st.session_state["appearance_mode"]:
-        st.session_state["appearance_mode"] = appearance_mode
+    if theme_name != st.session_state["theme_name"]:
+        st.session_state["theme_name"] = theme_name
         st.rerun()
 
     st.session_state["config_path"] = config_path
     st.session_state["profile_name"] = profile_name
     st.session_state["parallelism"] = int(parallelism)
+    st.session_state["deep_service_parallelism"] = int(deep_service_parallelism)
     st.session_state["collection_mode"] = collection_mode
 
     if start_refresh:
@@ -1003,6 +1788,7 @@ def main() -> None:
             config_path=config_path,
             profile_name=profile_name,
             parallelism=int(parallelism),
+            deep_service_parallelism=int(deep_service_parallelism),
             collection_mode=collection_mode,
         )
         active_job = get_job_snapshot(active_job_id)
@@ -1060,6 +1846,7 @@ def main() -> None:
         f"Tenancy `{(report.get('tenancy') or {}).get('name', 'Unknown')}` | "
         f"Generated `{report.get('generated_at') or 'In progress'}` | "
         f"Parallelism `{report.get('collection_options', {}).get('parallelism', '-')}` | "
+        f"Deep workers `{report.get('collection_options', {}).get('deep_service_parallelism', '-')}` | "
         f"Mode `{report.get('collection_options', {}).get('collection_mode', '-')}`"
         f"{snapshot_note}"
     )
@@ -1073,13 +1860,22 @@ def main() -> None:
     with overview_tab:
         _show_overview(report, filtered, all_resources)
     with resources_tab:
-        _show_resources(filtered)
+        _show_resources(filtered, all_resources)
     with activity_tab:
         _show_activity(activity_logs)
     with errors_tab:
         _show_errors(report, active_job)
     with raw_tab:
         _show_raw(report, active_job, snapshot_wrapper)
+
+    st.markdown(
+        """
+        <div class="app-footer">
+            Version 0.0.8 | Creator: GenaiSolutions
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 if __name__ == "__main__":

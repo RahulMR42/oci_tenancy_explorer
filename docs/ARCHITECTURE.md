@@ -2,73 +2,104 @@
 
 ## Overview
 
-OCI Tenancy Explorer is a Streamlit application that builds tenancy inventory reports from the OCI Python SDK and stores completed collections on local disk.
+OCI Tenancy Explorer is a Streamlit application that collects OCI tenancy inventory through the OCI Python SDK, stores completed snapshots on local disk, and exposes the results through a browser UI with exports and activity inspection.
 
-The system has two collection strategies:
+The application supports two startup paths:
 
-- `search`: fast mode using OCI Resource Search structured queries across subscribed regions
-- `deep`: search mode plus slower service-specific SDK collectors for compute, network, storage, database, and load balancers
+- local bootstrap through `start.sh`
+- containerized startup through `Dockerfile`
 
 ## Main components
 
 - `app.py`
   - Streamlit UI
   - basic sign-in gate
-  - collection controls, theme toggle, saved collection selection
-  - JSON, Excel, and PDF exports
+  - theme handling
+  - row-level resource detail popup
+  - clickable resource-header sorting
+  - report, activity, and per-resource exports
+- `start.sh`
+  - virtualenv creation
+  - dependency installation and repair
+  - auth bootstrap output
+  - local Streamlit startup
+- `Dockerfile`
+  - container build for a portable runtime
+  - exposes Streamlit on port `8501`
+  - persists `report-output` through a mounted volume
+  - copies an optional repo-local `.oci/` folder into `/root/.oci`
+  - sets `OCI_CLI_CONFIG_FILE=/root/.oci/config`
+  - sets default UI threading env vars for region and deep-service workers
 - `oci_tenancy_explorer/inventory.py`
   - OCI SDK integration
-  - region collection orchestration
-  - operation logging and progress callbacks
+  - fast search collector
+  - deep inventory collectors
+  - resource normalization
+  - progress and operation log emission
 - `oci_tenancy_explorer/job_manager.py`
-  - background job execution
-  - in-memory job state
-  - partial report updates while collection is running
+  - background collection orchestration
+  - partial report updates
+  - live error capture
 - `oci_tenancy_explorer/storage.py`
-  - local snapshot persistence
-  - retention policy for the newest 5 completed collections
+  - snapshot persistence under `report-output/collections`
+  - retention of the newest 5 completed collections
 - `oci_tenancy_explorer/auth.py`
-  - resolves credentials from environment or local file
-  - generates a random local password when no password is configured
-  - verifies the basic sign-in used by the UI
+  - basic auth bootstrap
+  - generated password fallback
+  - session token validation
+- `oci_tenancy_explorer/presence.py`
+  - active-user tracking for the current app process
 - `generate_report.py`
-  - CLI report generation without the Streamlit UI
+  - non-UI report generation entry point
 
 ## Runtime flow
 
-1. User opens the Streamlit UI.
-2. `auth.py` resolves the explorer credentials from environment variables or `report-output/auth/basic_auth.json`.
-3. User signs in through the Streamlit login form.
-4. UI loads saved collections from `report-output/collections`.
-5. User either:
-   - views an existing saved collection, or
-   - starts a new background collection
-6. `job_manager.py` launches the collection in a background thread.
-7. `inventory.py` discovers tenancy metadata, subscribed regions, and compartments.
-8. Each region is collected using:
-   - OCI Resource Search in `search` mode
-   - Resource Search plus service-specific SDK calls in `deep` mode
-9. Progress events and operation logs are streamed back to the UI.
-10. Completed reports are persisted to disk and trimmed to the latest 5 snapshots.
+1. The user starts the explorer with `./start.sh` or by running the Docker image.
+2. The runtime loads explorer credentials from environment variables or `report-output/auth/basic_auth.json`.
+3. After sign-in, the UI loads saved collections from `report-output/collections`.
+4. The user either opens an existing saved snapshot or starts a new background collection.
+5. `job_manager.py` launches the collection in a background thread.
+6. `inventory.py` resolves tenancy metadata, subscribed regions, and compartments.
+7. Region work is distributed according to the configured region parallelism.
+8. `search` mode uses OCI Resource Search structured queries for broad indexed coverage.
+9. `deep` mode adds service-specific SDK calls for richer detail and can run those collectors concurrently within each region.
+10. Progress events, operation logs, and partial errors are streamed back to the UI.
+11. Completed reports are saved to disk and older snapshots beyond the latest five are trimmed.
+
+## UI model
+
+- The hero and metrics area summarize the current tenancy view and collection status.
+- Sidebar controls manage auth state, OCI config path, profile, collection mode, and saved snapshot selection.
+- The resource browser shows a tabular row layout with:
+  - row-level view action
+  - active-resource aging
+  - filtered resource export
+  - full resource export
+- Resource detail opens in a popup dialog with:
+  - overview fields
+  - raw JSON
+  - JSON, Excel, and PDF downloads
+- The activity tab shows OCI SDK calls, timings, and request or response size hints when available.
+- The errors tab preserves partial-failure detail without preventing report use.
 
 ## Data model
 
 ### Report
 
-A report contains:
+A report includes:
 
 - tenancy metadata
+- region list
 - compartment list
-- subscribed region list
 - normalized resource list
 - summary counts
-- collection errors
 - operation logs
+- collection errors
 - collection options such as `parallelism` and `collection_mode`
 
 ### Snapshot
 
-Each saved snapshot wraps a report with:
+A saved snapshot wraps a report with:
 
 - `snapshot_id`
 - `saved_at`
@@ -77,27 +108,48 @@ Each saved snapshot wraps a report with:
 
 ## Concurrency model
 
-- Collection runs in a background thread from `job_manager.py`.
-- Region collection can run in parallel with a configurable worker count.
-- Shared job state is protected with locks.
-- The UI polls the active job via query-param-based state and page refresh.
+- Background collection runs in a dedicated thread.
+- Region collection fan-out is configurable.
+- Deep mode can also fan out service collectors inside each region.
+- Shared job state is guarded by locks in the job manager.
+- The UI polls live jobs and can keep showing a saved snapshot while a new run is active.
 
 ## Export model
 
 The UI supports:
 
-- selected resource export as JSON, Excel, or PDF
-- filtered resource export as JSON, Excel, or PDF
-- displayed report export as JSON, Excel, or PDF
-- activity log export as JSON
+- individual resource download as JSON, Excel, or PDF
+- filtered resource download as Excel or PDF
+- full resource inventory download as Excel
+- displayed report download as JSON, PDF, or multi-sheet Excel workbook
+- activity log download as JSON or Excel
 
-## UML diagram
+## Deployment notes
 
-The UML component diagram source is in:
+### Local
 
-- [oci_tenancy_explorer_component.puml](/Users/rahulmr/LocalMaster/GENAI/my_genai/cd_experiments/ocitenancyexplorer/docs/uml/oci_tenancy_explorer_component.puml)
+- Recommended entry point: `./start.sh`
+- Default OCI config path: `~/.oci/config`
+- Default OCI profile: `DEFAULT`
+
+### Docker
+
+- Build from the repo root with `docker build -t oci-tenancy-explorer .`
+- Mount OCI config into `/root/.oci`
+- Or include a `.oci/` folder in the build context to bake OCI config files into the image
+- Mount `report-output` into `/app/report-output` if snapshot persistence is required
+- Optional container env vars:
+  - `OCI_EXPLORER_REGION_PARALLELISM`
+  - `OCI_EXPLORER_DEEP_SERVICE_PARALLELISM`
+- Streamlit listens on port `8501`
+
+## UML
+
+- Source: [uml/oci_tenancy_explorer_component.puml](uml/oci_tenancy_explorer_component.puml)
+- Rendered asset: [uml/oci_tenancy_explorer_component.svg](uml/oci_tenancy_explorer_component.svg)
 
 ## Notes
 
-- Fast mode should be the default for large tenancies because it drastically reduces the number of SDK calls.
-- Deep mode is best used selectively when richer service-specific details are worth the longer runtime.
+- Fast mode should remain the default for large tenancies.
+- Deep mode is intentionally slower because it increases OCI SDK coverage and call volume.
+- The explorer uses the OCI Python SDK directly rather than shelling out to the OCI CLI.

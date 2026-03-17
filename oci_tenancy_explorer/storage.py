@@ -1,4 +1,5 @@
 from __future__ import annotations
+"""Snapshot persistence for completed tenancy collection reports."""
 
 from datetime import datetime, timezone
 import json
@@ -40,6 +41,7 @@ def _wrapper_to_metadata(wrapper: dict[str, Any]) -> dict[str, Any]:
         "resource_count": summary.get("resource_count", 0),
         "region_count": len(report.get("regions", [])),
         "parallelism": collection_options.get("parallelism", 1),
+        "deep_service_parallelism": collection_options.get("deep_service_parallelism", 1),
         "collection_mode": collection_options.get("collection_mode", "search"),
         "path": str(_snapshot_path(wrapper["snapshot_id"])),
     }
@@ -73,6 +75,7 @@ def _prune_collections() -> None:
 
 
 def save_collection_report(report: dict[str, Any], *, job_id: str | None = None) -> dict[str, Any]:
+    """Persist a report to disk, apply retention, and return snapshot metadata."""
     snapshot_id = uuid4().hex
     wrapper = {
         "snapshot_id": snapshot_id,
@@ -87,10 +90,12 @@ def save_collection_report(report: dict[str, Any], *, job_id: str | None = None)
 
 
 def list_saved_collections() -> list[dict[str, Any]]:
+    """List saved report metadata ordered from newest snapshot to oldest."""
     return [_wrapper_to_metadata(wrapper) for wrapper in _snapshot_wrappers()]
 
 
 def load_saved_collection(snapshot_id: str | None) -> dict[str, Any] | None:
+    """Load a saved snapshot wrapper by id if the snapshot still exists."""
     if not snapshot_id:
         return None
     wrapper = _load_wrapper(_snapshot_path(snapshot_id))
