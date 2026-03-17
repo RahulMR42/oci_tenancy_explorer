@@ -1,0 +1,47 @@
+@startuml
+title OCI Tenancy Explorer Component Diagram
+
+skinparam componentStyle rectangle
+skinparam packageStyle rectangle
+
+actor User
+
+package "Presentation" {
+  [Streamlit UI\napp.py] as UI
+}
+
+package "Application" {
+  [Basic Auth\nauth.py] as AUTH
+  [Job Manager\njob_manager.py] as JM
+  [Inventory Collector\ninventory.py] as INV
+  [Snapshot Storage\nstorage.py] as ST
+  [CLI Generator\ngenerate_report.py] as CLI
+}
+
+package "External Systems" {
+  [OCI Python SDK] as SDK
+  [OCI Resource Search] as SEARCH
+  [OCI Service APIs] as APIs
+  database "Local Auth Store\nreport-output/auth" as AUTHSTORE
+  database "Local Snapshots\nreport-output/collections" as SNAP
+}
+
+User --> UI : Sign in\nView reports\nStart collection\nDownload exports
+User --> CLI : Generate report from terminal
+
+UI --> AUTH : Validate credentials
+UI --> JM : Start background collection\nPoll job snapshot
+UI --> ST : List/load saved collections
+AUTH --> AUTHSTORE : Read/write local credentials
+
+CLI --> INV : Run collection
+JM --> INV : Run collection with\nmode + parallelism
+JM --> ST : Save completed report
+
+INV --> SDK : Authenticate and call SDK clients
+SDK --> SEARCH : Structured search\nquery all resources
+SDK --> APIs : Service-specific list calls\n(deep mode)
+
+ST --> SNAP : Read/write JSON snapshots
+
+@enduml
